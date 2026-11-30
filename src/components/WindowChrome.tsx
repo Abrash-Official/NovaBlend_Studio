@@ -1,4 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Minus, Square, X } from "lucide-react";
 import { ReactNode } from "react";
 import { ZoomControl } from "./ZoomControl";
 
@@ -39,7 +40,7 @@ export function WindowChrome({
           title="Minimize"
           onClick={() => void winAction("min")}
         >
-          ─
+          <Minus size={15} strokeWidth={1.5} />
         </button>
         <button
           type="button"
@@ -47,7 +48,7 @@ export function WindowChrome({
           title="Maximize"
           onClick={() => void winAction("max")}
         >
-          □
+          <Square size={12} strokeWidth={1.5} />
         </button>
         <button
           type="button"
@@ -55,7 +56,7 @@ export function WindowChrome({
           title="Close"
           onClick={() => void winAction("close")}
         >
-          ×
+          <X size={16} strokeWidth={1.5} />
         </button>
       </div>
     </div>

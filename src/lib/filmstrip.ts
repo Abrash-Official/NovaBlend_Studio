@@ -388,6 +388,94 @@ export async function captureFilmFrame(
   return job;
 }
 
+/* ------------------------------------------------------------------ */
+/* Batch extraction (paused only)                                      */
+/* ------------------------------------------------------------------ */
+
+/** Mirrors FILM_BATCH_* in src-tauri/src/ffmpeg_engine.rs (Rust re-checks). */
+const FILM_BATCH_MIN_FRAMES = 3;
+const FILM_BATCH_MAX_SPAN = 120;
+const FILM_BATCH_MAX_AVG_GAP = 4;
+
+/** Close-together cells: one keyframe-range FFmpeg pass beats N launches. */
+export function filmBatchEligible(times: number[]) {
+  if (times.length < FILM_BATCH_MIN_FRAMES) return false;
+  const sorted = [...times].sort((a, b) => a - b);
+  const span = sorted[sorted.length - 1] - sorted[0];
+  return (
+    span <= FILM_BATCH_MAX_SPAN &&
+    span / (sorted.length - 1) <= FILM_BATCH_MAX_AVG_GAP
+  );
+}
+
+/** Mirrors `FilmBatchResult` in src-tauri/src/ffmpeg_engine.rs. */
+type FilmBatchResult = {
+  frames: { time: number; path: string }[];
+  stale: boolean;
+  generation: number;
+};
+
+/**
+ * Fetch many cells of one source in one backend call. All returned frames are
+ * committed together (subscribers re-render once per animation frame).
+ * Registers each frame as in-flight so single-frame requests for the same cells
+ * (e.g. another clip of the same file) join this batch instead of duplicating it.
+ * Resolves true if Rust dropped part of the batch as stale.
+ */
+export async function captureFilmBatch(
+  path: string,
+  times: number[],
+  opts: { fallbackPath?: string; generation?: number } = {},
+): Promise<boolean> {
+  if (!path) return false;
+  const gen = opts.generation ?? generation;
+  const buckets = [...new Set(times.map(bucketOf))]
+    .filter((b) => {
+      if (getCachedFrame(path, b)) return false;
+      const pending = inflight.get(cacheKey(path, b));
+      return !(pending && pending.gen >= gen);
+    })
+    .sort((a, b) => a - b);
+  if (!buckets.length) return false;
+
+  const batch = invoke<FilmBatchResult>("extract_film_batch", {
+    path,
+    fallbackPath: opts.fallbackPath || null,
+    times: buckets,
+    generation: gen,
+  })
+    .then((res) => {
+      for (const f of res.frames) {
+        cachePut(path, bucketOf(f.time), convertFileSrc(f.path));
+      }
+      if (res.stale) {
+        const resynced = syncFilmGeneration(res.generation);
+        filmDebug(resynced ? "batch stale (resynced)" : "batch stale", {
+          path,
+          asked: buckets.length,
+          got: res.frames.length,
+        });
+      }
+      return res;
+    })
+    .catch((e) => {
+      filmDebug("batch failed", { path, asked: buckets.length, error: String(e) });
+      return null;
+    });
+
+  for (const b of buckets) {
+    const key = cacheKey(path, b);
+    const job = batch.then(() => byPath.get(path)?.get(b) ?? null);
+    inflight.set(key, { gen, job });
+    void job.finally(() => {
+      if (inflight.get(key)?.gen === gen) inflight.delete(key);
+    });
+  }
+
+  const res = await batch;
+  return !!res?.stale;
+}
+
 export function filmCellCount(widthPx: number, cellW = 56): number {
   return Math.max(1, Math.min(48, Math.ceil(widthPx / cellW)));
 }

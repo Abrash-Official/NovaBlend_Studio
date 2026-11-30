@@ -3,6 +3,16 @@ import { requestCreateProxy } from "../lib/importMediaFiles";
 import { useEditorStore } from "../store/editorStore";
 import { IconTrash } from "./Icons";
 
+/** 0:07, 1:23, 1:23:45 (tabular numbers via CSS). */
+function formatDuration(seconds: number) {
+  const total = Math.max(0, Math.round(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const ss = String(s).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
 function formatEta(seconds: number) {
   if (!Number.isFinite(seconds) || seconds <= 0) return "calc…";
   if (seconds < 60) return `${Math.ceil(seconds)}s left`;
@@ -19,19 +29,18 @@ export function MediaBin({ embedded = false }: { embedded?: boolean }) {
 
   const body = (
     <>
-      <div className="flex items-center justify-between border-b border-[var(--line)] px-2 py-1.5">
-        <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-          Project Media
-        </div>
+      <div className="panel-header">
+        <span className="panel-title">Project Media</span>
         {processingCount > 0 && (
-          <div className="text-[10px] text-[var(--warn)]">Processing {processingCount}</div>
+          <span className="ml-auto text-[10px] normal-case tracking-normal text-[var(--warn)]">
+            Processing {processingCount}
+          </span>
         )}
       </div>
-      <div className="flex-1 space-y-1.5 overflow-auto p-1.5">
+      <div className="panel-scroll flex flex-col gap-1.5 p-2">
         {media.length === 0 && (
           <div
-            className="border border-dashed border-[var(--line)] p-3 text-center text-xs text-[var(--muted)]"
-            style={{ borderRadius: "var(--radius)" }}
+            className="media-empty"
           >
             Import media to begin.
           </div>
@@ -48,83 +57,67 @@ export function MediaBin({ embedded = false }: { embedded?: boolean }) {
             item.proxyStatus !== "building" &&
             item.proxyStatus !== "full" &&
             item.readyState !== "error";
+          const meta = [
+            item.hasVideo && item.width ? `${item.width}×${item.height}` : item.hasVideo ? "" : "Audio",
+            item.statusMessage || item.codec,
+          ]
+            .filter(Boolean)
+            .join(" · ");
           return (
             <div
               key={item.id}
-              className={`flex w-full gap-2 border p-1.5 ${
-                building || busy
-                  ? "border-[var(--warn)]/40 bg-[var(--warn)]/5"
-                  : errored
-                    ? "border-[var(--danger)]/40 bg-[var(--danger)]/5"
-                    : "border-[var(--line)] bg-[var(--bg-2)]"
-              }`}
-              style={{ borderRadius: "var(--radius)" }}
+              className={`media-card${building || busy ? " busy" : ""}${errored ? " error" : ""}`}
             >
               <button
-                className="flex min-w-0 flex-1 gap-2 text-left"
+                type="button"
+                className="media-card-main"
                 disabled={errored}
                 onDoubleClick={() => !errored && addClipFromMedia(item.id)}
                 onClick={() => !errored && addClipFromMedia(item.id)}
-                title="Click to add to timeline"
+                title={`${item.name}
+Click to add to timeline`}
               >
-                <div
-                  className="relative h-12 w-16 shrink-0 overflow-hidden bg-black/40"
-                  style={{ borderRadius: "var(--radius)" }}
-                >
+                <div className="media-thumb">
                   {item.hasVideo && item.readyState === "ready" && thumb ? (
                     thumb.toLowerCase().endsWith(".jpg") ||
                     thumb.toLowerCase().endsWith(".jpeg") ||
                     thumb.toLowerCase().endsWith(".png") ? (
-                      <img
-                        src={convertFileSrc(thumb)}
-                        className="h-full w-full object-cover"
-                        alt=""
-                      />
+                      <img src={convertFileSrc(thumb)} alt="" draggable={false} />
                     ) : (
-                      <video
-                        src={convertFileSrc(thumb)}
-                        className="h-full w-full object-cover"
-                        muted
-                        preload="metadata"
-                      />
+                      <video src={convertFileSrc(thumb)} muted preload="metadata" />
                     )
                   ) : (
-                    <div className="flex h-full items-center justify-center text-[10px] text-[var(--muted)]">
+                    <span className="media-thumb-label">
                       {item.hasVideo ? (busy ? `${pct.toFixed(0)}%` : "VIDEO") : "AUDIO"}
-                    </div>
+                    </span>
+                  )}
+                  {item.duration > 0 && (
+                    <span className="media-duration">{formatDuration(item.duration)}</span>
                   )}
                 </div>
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[12px] font-medium">{item.name}</div>
-                  <div className="text-[10px] text-[var(--muted)]">
-                    {item.duration.toFixed(1)}s
-                    {item.hasVideo ? ` · ${item.width}×${item.height}` : ""}
-                  </div>
+                <div className="media-info">
+                  <div className="media-name">{item.name}</div>
                   {building || busy ? (
-                    <div className="mt-1 space-y-1">
-                      <div className="progress-track">
+                    <>
+                      <div className="progress-track mt-1">
                         <div className="progress-fill" style={{ width: `${Math.max(2, pct)}%` }} />
                       </div>
-                      <div className="text-[10px] text-[var(--warn)]">
+                      <div className="media-meta warn">
                         {pct.toFixed(0)}% · {formatEta(item.progressEtaSeconds || 0)}
                       </div>
-                    </div>
+                    </>
                   ) : (
-                    <div
-                      className={`truncate text-[10px] ${
-                        errored ? "text-[var(--danger)]" : "text-[var(--muted)]"
-                      }`}
-                    >
-                      {item.statusMessage || item.codec}
+                    <div className={`media-meta${errored ? " error" : ""}`} title={meta}>
+                      {meta}
                     </div>
                   )}
                 </div>
               </button>
-              <div className="flex shrink-0 flex-col gap-1">
+              <div className="media-actions">
                 {canProxy && (
                   <button
                     type="button"
-                    className="btn h-7 px-1.5 text-[9px]"
+                    className="btn media-proxy-btn"
                     title="Create lighter H.264 edit proxy"
                     onClick={(e) => {
                       e.stopPropagation();
@@ -135,7 +128,8 @@ export function MediaBin({ embedded = false }: { embedded?: boolean }) {
                   </button>
                 )}
                 <button
-                  className="btn btn-icon btn-danger h-7 w-7 p-0"
+                  type="button"
+                  className="btn btn-icon btn-danger media-delete-btn"
                   title="Remove from Media Bin"
                   disabled={building}
                   onClick={(e) => {

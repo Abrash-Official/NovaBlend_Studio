@@ -1,3 +1,4 @@
+import { Minus, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { clampZoom, useUiZoom, ZOOM_MAX, ZOOM_MIN } from "../lib/uiZoom";
 
@@ -36,7 +37,7 @@ export function ZoomControl() {
         disabled={zoom <= ZOOM_MIN}
         aria-label="Zoom out"
       >
-        −
+        <Minus size={12} strokeWidth={2} />
       </button>
       <input
         className="zoom-input"
@@ -65,7 +66,7 @@ export function ZoomControl() {
         disabled={zoom >= ZOOM_MAX}
         aria-label="Zoom in"
       >
-        +
+        <Plus size={12} strokeWidth={2} />
       </button>
     </div>
   );

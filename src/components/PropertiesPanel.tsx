@@ -134,12 +134,10 @@ function TextPropertiesPanel({
 
   return (
     <aside className="panel flex h-full flex-col overflow-hidden">
-      <div className="flex items-center gap-2 border-b border-[var(--line)] px-2 py-2 sm:px-3">
-        <IconText size={14} className="shrink-0" />
-        <div className="min-w-0 flex-1 overflow-hidden">
-          <div className="truncate text-[11px] font-semibold uppercase tracking-wider text-[var(--muted)]">
-            Text Properties
-          </div>
+      <div className="panel-header gap-2">
+        <IconText size={14} className="shrink-0 text-[var(--muted)]" />
+        <div className="min-w-0 flex-1 overflow-hidden leading-tight">
+          <div className="panel-title truncate">Text Properties</div>
           <div className="truncate text-[11px] text-[var(--muted)]" title={clipName}>
             {clipName}
           </div>
@@ -463,8 +461,8 @@ export function PropertiesPanel() {
   if (!clip || !fx) {
     return (
       <aside className="panel flex h-full flex-col overflow-hidden">
-        <div className="border-b border-[var(--line)] px-3 py-2 text-xs font-semibold uppercase tracking-wider text-[var(--muted)]">
-          Properties
+        <div className="panel-header">
+          <span className="panel-title">Properties</span>
         </div>
         <div className="flex flex-1 flex-col gap-3 p-4">
           <div className="text-sm text-[var(--muted)]">
@@ -518,8 +516,8 @@ export function PropertiesPanel() {
 
     return (
       <aside className="panel flex h-full flex-col overflow-hidden">
-        <div className="border-b border-[var(--line)] px-3 py-2 text-xs font-semibold uppercase tracking-wider text-[var(--muted)]">
-          FX Layer
+        <div className="panel-header">
+          <span className="panel-title">FX Layer</span>
         </div>
         <div
           className={`flex-1 space-y-3 overflow-auto p-3 ${locked ? "pointer-events-none opacity-55" : ""}`}

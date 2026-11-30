@@ -941,7 +941,7 @@ export function Timeline() {
                 maxHeight: height,
                 background:
                   dropTrackIndex === track.index && drag?.mode === "move"
-                    ? "rgba(78, 161, 255, 0.08)"
+                    ? "rgba(0, 196, 204, 0.08)"
                     : undefined,
               }}
             >

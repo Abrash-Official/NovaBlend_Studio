@@ -1,5 +1,5 @@
-import { ask } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { ArrowLeft, Minus, Square, X } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 import { useEditorStore } from "../store/editorStore";
@@ -10,6 +10,7 @@ import { OpenProjectDialog } from "./OpenProjectDialog";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 import { IconImport } from "./Icons";
 import { ZoomControl } from "./ZoomControl";
+import { confirmDialog } from "./ui/ConfirmDialog";
 
 function formatEta(seconds: number) {
   if (!Number.isFinite(seconds) || seconds <= 0) return "…";
@@ -99,9 +100,11 @@ export function Toolbar() {
 
   async function onGoHome() {
     if (dirty) {
-      const ok = await ask("Leave editor? Unsaved changes will be lost unless you Save first.", {
-        title: "Back to projects",
-        kind: "warning",
+      const ok = await confirmDialog({
+        title: "Leave editor?",
+        message: "Unsaved changes will be lost unless you save first.",
+        confirmLabel: "Leave",
+        danger: true,
       });
       if (!ok) return;
     }
@@ -111,10 +114,12 @@ export function Toolbar() {
 
   async function onNewProject() {
     if (dirty) {
-      const discard = await ask(
-        "Unsaved changes will be lost. Go to Home to create a new project?",
-        { title: "New Project", kind: "warning" },
-      );
+      const discard = await confirmDialog({
+        title: "New Project",
+        message: "Unsaved changes will be lost. Go to Home to create a new project?",
+        confirmLabel: "Discard changes",
+        danger: true,
+      });
       if (!discard) return;
     }
     setPlaying(false);
@@ -263,11 +268,12 @@ export function Toolbar() {
 
       <button
         type="button"
-        className="btn"
+        className="btn btn-icon"
         title="Back to projects"
         onClick={() => void onGoHome()}
       >
-        ← Projects
+        <ArrowLeft size={14} strokeWidth={1.75} />
+        Projects
       </button>
 
       <div
@@ -315,6 +321,7 @@ export function Toolbar() {
 
       {/* Right cluster — Import · Blur · Export · window controls */}
       <button
+        type="button"
         className="btn btn-icon"
         onClick={() => void importMedia()}
         disabled={exporting}
@@ -324,17 +331,23 @@ export function Toolbar() {
         Import
       </button>
 
-      <label className="flex items-center gap-1 text-[11px] text-[var(--muted)]">
-        <input
-          type="checkbox"
-          checked={backgroundBlur}
-          onChange={(e) => setBackgroundBlur(e.target.checked)}
-        />
+      <button
+        type="button"
+        role="switch"
+        aria-checked={backgroundBlur}
+        className={`toggle-pill${backgroundBlur ? " on" : ""}`}
+        title="Blurred background fill behind the video"
+        onClick={() => setBackgroundBlur(!backgroundBlur)}
+      >
+        <span className="toggle-track" aria-hidden>
+          <span className="toggle-knob" />
+        </span>
         Blur
-      </label>
+      </button>
 
       <button
-        className="btn btn-accent shrink-0"
+        type="button"
+        className="btn btn-accent btn-cta shrink-0"
         onClick={() => {
           if (!clips.length) {
             setStatus("Add clips to the timeline before exporting");
@@ -356,7 +369,7 @@ export function Toolbar() {
           title="Minimize"
           onClick={() => void winAction("min")}
         >
-          ─
+          <Minus size={15} strokeWidth={1.5} />
         </button>
         <button
           type="button"
@@ -364,7 +377,7 @@ export function Toolbar() {
           title="Maximize"
           onClick={() => void winAction("max")}
         >
-          □
+          <Square size={12} strokeWidth={1.5} />
         </button>
         <button
           type="button"
@@ -372,7 +385,7 @@ export function Toolbar() {
           title="Close"
           onClick={() => void winAction("close")}
         >
-          ×
+          <X size={16} strokeWidth={1.5} />
         </button>
       </div>
 

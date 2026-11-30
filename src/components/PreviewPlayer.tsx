@@ -914,12 +914,10 @@ export function PreviewPlayer() {
 
   return (
     <section className="panel flex h-full min-h-0 flex-col overflow-hidden">
-      <div className="flex shrink-0 items-center justify-between border-b border-[var(--line)] px-3 py-2">
-        <div className="text-xs font-semibold uppercase tracking-wider text-[var(--muted)]">
-          Preview
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="font-[var(--font-mono)] text-[11px] text-[var(--muted)]">
+      <div className="panel-header justify-between">
+        <span className="panel-title">Preview</span>
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="timecode truncate text-[11px] text-[var(--muted)]">
             {projectWidth}×{projectHeight} · {formatTime(playhead)}
             {activeVideoClips.length === 0 && activeTextClips.length === 0
               ? " · no clip"

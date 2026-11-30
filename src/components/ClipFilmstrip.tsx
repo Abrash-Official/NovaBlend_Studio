@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   anyCachedFrame,
+  captureFilmBatch,
   captureFilmFrame,
+  filmBatchEligible,
   currentFilmGeneration,
   filmDebug,
   filmFetchSettings,
@@ -174,10 +176,47 @@ export function ClipFilmstrip({
      * re-plan happened), ask again with the current generation. Real failures
      * (same generation) are not retried.
      */
+    /**
+     * Paused only: one batch call per source file for close-together cells
+     * (Rust opens the file once per chunk instead of once per cell). Sources
+     * whose cells are too few / far apart are left to the single-frame path.
+     */
+    const runBatches = (queue: { t: number }[], generation: number) => {
+      const bySource = new Map<string, number[]>();
+      for (const { t } of queue) {
+        const src = sourceFor(t);
+        const list = bySource.get(src) ?? [];
+        list.push(t);
+        bySource.set(src, list);
+      }
+      const jobs: Promise<boolean>[] = [];
+      for (const [src, times] of bySource) {
+        if (!filmBatchEligible(times)) continue;
+        jobs.push(
+          captureFilmBatch(src, times, {
+            generation,
+            fallbackPath: src === path ? fallbackPath : undefined,
+          }),
+        );
+      }
+      return Promise.all(jobs);
+    };
+
     const fill = async (isBuffer: boolean, limit: number) => {
       let queue = isBuffer ? missingBuffer : missing;
       for (let pass = 0; pass < 3 && alive && queue.length; pass++) {
         const generation = currentFilmGeneration();
+        // Visible cells while paused: batch first, singles only for what's left.
+        // Playback keeps the throttled single-frame path (1 idle worker).
+        if (!isBuffer && !isPlaying) {
+          await runBatches(queue, generation);
+          if (!alive) return;
+          if (currentFilmGeneration() !== generation) {
+            queue = missingWhere(isBuffer);
+            continue;
+          }
+          queue = queue.filter(({ t }) => !getCachedFrame(sourceFor(t), t));
+        }
         await runQueue(queue, limit, generation);
         if (!alive || currentFilmGeneration() === generation) return;
         queue = missingWhere(isBuffer);

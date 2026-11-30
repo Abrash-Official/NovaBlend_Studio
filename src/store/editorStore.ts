@@ -44,8 +44,9 @@ const LAYOUT_DEFAULTS = { leftWidth: 300, rightWidth: 280, timelineHeight: 280 }
 
 /** Min/max for each resizable panel (px). Shared by the store and the live drag. */
 export const LAYOUT_LIMITS = {
-  leftWidth: [220, 520],
-  rightWidth: [200, 480],
+  // Minimums keep cards / buttons from being crushed into overlapping text.
+  leftWidth: [260, 520],
+  rightWidth: [260, 480],
   timelineHeight: [180, 560],
 } as const;
 

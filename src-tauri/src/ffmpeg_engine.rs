@@ -2320,9 +2320,8 @@ pub fn extract_film_frame(
     generation: Option<u64>,
     fallback_path: Option<&str>,
 ) -> Result<FilmFrameResult, String> {
-    let bucket = (time.max(0.0) * 2.0).floor() / 2.0; // 0.5s buckets
-    let out = proxies_dir()?.join(format!("{}_f_{bucket:.1}.jpg", film_token(path)));
-    if out.exists() && out.metadata().map(|m| m.len() > 200).unwrap_or(false) {
+    let out = film_out_path(path, time)?;
+    if film_cached(&out) {
         return Ok(film_hit(&out));
     }
 
@@ -2365,6 +2364,363 @@ pub fn extract_film_frame(
     }
 
     Err(format!("FFmpeg produced no frame at {time:.2}s"))
+}
+
+/// Disk-cache file for one filmstrip frame (0.5s buckets). Shared by the
+/// single-frame and batch paths.
+fn film_out_path(path: &str, time: f64) -> Result<PathBuf, String> {
+    let bucket = (time.max(0.0) * 2.0).floor() / 2.0;
+    Ok(proxies_dir()?.join(format!("{}_f_{bucket:.1}.jpg", film_token(path))))
+}
+
+fn film_cached(out: &Path) -> bool {
+    out.metadata().map(|m| m.len() > 200).unwrap_or(false)
+}
+
+/* ------------------------------------------------------------------------ */
+/* Batch range extraction                                                    */
+/* ------------------------------------------------------------------------ */
+
+/// Batch only pays off for close cells: every process costs ~350-450ms to start
+/// and parse a long MP4's index, then each keyframe in the range costs ~70ms to
+/// decode (measured on an 83-min 1290x2796 HEVC file with 1s keyframes). Past
+/// ~4s per cell the batch decodes more keyframes than it saves.
+pub const FILM_BATCH_MIN_FRAMES: usize = 3;
+pub const FILM_BATCH_MAX_SPAN: f64 = 120.0;
+pub const FILM_BATCH_MAX_AVG_GAP: f64 = 4.0;
+/// Each batch is split into at most this many contiguous chunks run in parallel
+/// (each one still takes a slot from the shared pool).
+const FILM_BATCH_MAX_CHUNKS: usize = 4;
+/// Aim for about this many cells per chunk.
+const FILM_BATCH_CELLS_PER_CHUNK: usize = 4;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilmBatchFrame {
+    /// Requested time (as sent by the frontend).
+    pub time: f64,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilmBatchResult {
+    pub frames: Vec<FilmBatchFrame>,
+    /// Some work was dropped because a newer generation exists (or playback started).
+    pub stale: bool,
+    /// Rust's current (authoritative) generation.
+    pub generation: u64,
+}
+
+/// `times` must be sorted ascending.
+pub fn film_batch_eligible(times: &[f64]) -> bool {
+    if times.len() < FILM_BATCH_MIN_FRAMES {
+        return false;
+    }
+    let span = times[times.len() - 1] - times[0];
+    span <= FILM_BATCH_MAX_SPAN && span / (times.len() - 1) as f64 <= FILM_BATCH_MAX_AVG_GAP
+}
+
+/// Decode only the keyframes in `[start, end]` of `source` in one FFmpeg process.
+/// Returns `(pts_seconds, jpeg)` pairs in `dir` (caller removes it), or `None` if
+/// the job was killed because it became stale / playback started.
+fn run_film_keyframe_range(
+    ffmpeg: &Path,
+    source: &str,
+    start: f64,
+    end: f64,
+    generation: u64,
+    dir: &Path,
+) -> Option<Vec<(f64, PathBuf)>> {
+    use std::io::{BufRead, BufReader};
+
+    let pattern = dir.join("k_%05d.jpg").to_string_lossy().to_string();
+    let ss = format!("{:.3}", start.max(0.0));
+    // Covers the keyframe at/before `end` plus a little slack.
+    let dur = format!("{:.3}", (end - start).max(0.0) + 0.6);
+
+    let mut cmd = Command::new(ffmpeg);
+    set_film_process_flags(&mut cmd);
+    cmd.args([
+        "-y",
+        "-hide_banner",
+        "-nostats",
+        "-loglevel",
+        "info", // showinfo logs each frame's pts_time at info level
+        // Keyframes only, from the keyframe at/before `start`; absolute timestamps.
+        "-noaccurate_seek",
+        "-skip_frame",
+        "nokey",
+        "-copyts",
+        "-ss",
+        &ss,
+        "-t",
+        &dur,
+        "-threads",
+        "2",
+        "-i",
+        source,
+        "-map",
+        "0:v:0",
+        "-an",
+        "-sn",
+        "-dn",
+        // 1 output file per decoded keyframe, in the same order as showinfo lines.
+        "-fps_mode",
+        "passthrough",
+        "-vf",
+        "showinfo,scale=160:-2",
+        "-q:v",
+        "5",
+        &pattern,
+    ])
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().ok()?;
+    let stderr = child.stderr.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut pts = Vec::new();
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if !line.contains("showinfo") {
+                continue;
+            }
+            if let Some(rest) = line.split("pts_time:").nth(1) {
+                if let Some(v) = rest
+                    .split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse::<f64>().ok())
+                {
+                    pts.push(v);
+                }
+            }
+        }
+        pts
+    });
+
+    // Kill the batch as soon as it is stale or playback starts.
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if film_is_stale(generation) || film_playback_active() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = reader.join();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(_) => break,
+        }
+    }
+    let pts = reader.join().unwrap_or_default();
+
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().map(|x| x == "jpg").unwrap_or(false))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    Some(pts.into_iter().zip(files).collect())
+}
+
+/// Keyframe for a requested time: the last one at/before it (what
+/// `-noaccurate_seek` gives the single-frame path), else the closest one.
+fn pick_keyframe(keyframes: &[(f64, PathBuf)], t: f64) -> Option<&PathBuf> {
+    keyframes
+        .iter()
+        .filter(|(p, _)| *p <= t + 0.25)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .or_else(|| {
+            keyframes
+                .iter()
+                .min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs()))
+        })
+        .map(|(_, f)| f)
+}
+
+/// Copy `src` into the shared cache file `out` atomically.
+fn commit_film_copy(src: &Path, out: &Path) -> bool {
+    if film_cached(out) {
+        return true;
+    }
+    let seq = FILM_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = out.with_extension(format!("tmp{seq}.jpg"));
+    if std::fs::copy(src, &tmp).is_ok() && std::fs::rename(&tmp, out).is_ok() {
+        return true;
+    }
+    let _ = std::fs::remove_file(&tmp);
+    film_cached(out)
+}
+
+/// One contiguous chunk of a batch: 1 slot, 1 FFmpeg process. Returns the frames
+/// it committed and whether it was dropped as stale.
+fn run_film_batch_chunk(
+    ffmpeg: &Path,
+    path: &str,
+    fallback_path: Option<&str>,
+    chunk: &[(f64, PathBuf)],
+    generation: u64,
+) -> (Vec<FilmBatchFrame>, bool) {
+    let mut frames = Vec::new();
+    let Some(_slot) = acquire_film_slot(generation) else {
+        return (frames, true);
+    };
+    if film_is_stale(generation) || film_playback_active() {
+        return (frames, true);
+    }
+
+    // Another job may have produced some of these while we waited.
+    let mut todo: Vec<&(f64, PathBuf)> = Vec::new();
+    for item in chunk {
+        if film_cached(&item.1) {
+            frames.push(FilmBatchFrame {
+                time: item.0,
+                path: item.1.to_string_lossy().to_string(),
+            });
+        } else {
+            todo.push(item);
+        }
+    }
+    if todo.is_empty() {
+        return (frames, false);
+    }
+
+    let start = todo[0].0;
+    let end = todo[todo.len() - 1].0;
+    let mut sources = vec![path];
+    if let Some(fb) = fallback_path.filter(|fb| !fb.is_empty() && *fb != path) {
+        sources.push(fb); // e.g. the HEVC head proxy has no frames past ~60s
+    }
+
+    for source in sources {
+        let seq = FILM_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let Ok(dir) = proxies_dir().map(|d| d.join(format!("filmbatch_{}_{seq}", std::process::id())))
+        else {
+            break;
+        };
+        if std::fs::create_dir_all(&dir).is_err() {
+            break;
+        }
+        let Some(keyframes) = run_film_keyframe_range(ffmpeg, source, start, end, generation, &dir)
+        else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return (frames, true);
+        };
+        let mut done = 0;
+        for (t, out) in todo.iter().map(|x| (x.0, &x.1)) {
+            if let Some(src) = pick_keyframe(&keyframes, t) {
+                if commit_film_copy(src, out) {
+                    done += 1;
+                    frames.push(FilmBatchFrame {
+                        time: t,
+                        path: out.to_string_lossy().to_string(),
+                    });
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        if done > 0 {
+            break;
+        }
+    }
+    (frames, false)
+}
+
+/// Fill many filmstrip cells of one clip with as few FFmpeg launches as
+/// possible. Cache hits return at once; close-together misses are decoded
+/// keyframe-only in parallel contiguous chunks (1 process each). Anything
+/// ineligible (few / far-apart cells) or requested during playback goes through
+/// the single-frame path instead.
+pub fn extract_film_batch(
+    app: &AppHandle,
+    path: &str,
+    fallback_path: Option<&str>,
+    times: Vec<f64>,
+    generation: Option<u64>,
+) -> Result<FilmBatchResult, String> {
+    let mut times: Vec<f64> = times.into_iter().filter(|t| t.is_finite()).collect();
+    times.sort_by(f64::total_cmp);
+
+    let mut frames = Vec::new();
+    let mut missing: Vec<(f64, PathBuf)> = Vec::new();
+    for t in times {
+        let out = film_out_path(path, t)?;
+        if film_cached(&out) {
+            frames.push(FilmBatchFrame {
+                time: t,
+                path: out.to_string_lossy().to_string(),
+            });
+        } else if !missing.iter().any(|(_, o)| *o == out) {
+            missing.push((t, out));
+        }
+    }
+
+    let gen = match generation {
+        Some(g) => {
+            bump_film_generation(g);
+            g
+        }
+        None => u64::MAX,
+    };
+    let result = |frames: Vec<FilmBatchFrame>, stale: bool| FilmBatchResult {
+        frames,
+        stale,
+        generation: FILM_GENERATION.load(Ordering::Acquire),
+    };
+    if missing.is_empty() {
+        return Ok(result(frames, false));
+    }
+    if film_is_stale(gen) {
+        return Ok(result(frames, true));
+    }
+
+    let miss_times: Vec<f64> = missing.iter().map(|(t, _)| *t).collect();
+    if !film_batch_eligible(&miss_times) || film_playback_active() {
+        let mut stale = false;
+        for (t, _) in &missing {
+            match extract_film_frame(app, path, *t, generation, fallback_path) {
+                Ok(r) if r.stale => {
+                    stale = true;
+                    break;
+                }
+                Ok(FilmFrameResult { path: Some(p), .. }) => {
+                    frames.push(FilmBatchFrame { time: *t, path: p })
+                }
+                _ => {}
+            }
+        }
+        return Ok(result(frames, stale));
+    }
+
+    let ffmpeg = resolve_ffmpeg_path(app)?;
+    let n_chunks = missing
+        .len()
+        .div_ceil(FILM_BATCH_CELLS_PER_CHUNK)
+        .clamp(1, FILM_BATCH_MAX_CHUNKS);
+    let per_chunk = missing.len().div_ceil(n_chunks);
+
+    let mut stale = false;
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = missing
+            .chunks(per_chunk)
+            .map(|chunk| {
+                let ffmpeg = &ffmpeg;
+                scope.spawn(move || run_film_batch_chunk(ffmpeg, path, fallback_path, chunk, gen))
+            })
+            .collect();
+        for h in handles {
+            if let Ok((f, s)) = h.join() {
+                frames.extend(f);
+                stale |= s;
+            }
+        }
+    });
+
+    Ok(result(frames, stale))
 }
 
 fn waveforms_dir() -> Result<PathBuf, String> {

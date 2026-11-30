@@ -7,6 +7,7 @@ import { PreviewPlayer } from "./components/PreviewPlayer";
 import { PropertiesPanel } from "./components/PropertiesPanel";
 import { Timeline } from "./components/Timeline";
 import { Toolbar } from "./components/Toolbar";
+import { ConfirmDialogHost } from "./components/ui/ConfirmDialog";
 import { useAutoSave } from "./hooks/useAutoSave";
 import { useEditorHotkeys } from "./hooks/useEditorHotkeys";
 import { importMediaFiles, pathsFromDrop } from "./lib/importMediaFiles";
@@ -151,7 +152,12 @@ export default function App() {
   }, [view]);
 
   if (view === "home") {
-    return <HomeScreen />;
+    return (
+      <>
+        <HomeScreen />
+        <ConfirmDialogHost />
+      </>
+    );
   }
 
   return (
@@ -168,6 +174,7 @@ export default function App() {
     >
       <Toolbar />
       <ExportDialog />
+      <ConfirmDialogHost />
 
       <main className="editor-main">
         <LeftLibrary />

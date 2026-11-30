@@ -1,6 +1,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { ask, open } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useEditorStore } from "../store/editorStore";
 import { ASPECT_PRESETS, AspectRatioId } from "../types/editor";
 import {
@@ -28,6 +29,7 @@ import {
   IconTrash,
 } from "./Icons";
 import { WindowChrome } from "./WindowChrome";
+import { confirmDialog } from "./ui/ConfirmDialog";
 
 const HOME_ASPECTS: AspectRatioId[] = ["16:9", "9:16", "1:1", "21:9"];
 
@@ -116,15 +118,56 @@ function ProjectCard({
   onReveal: () => void;
   onDelete: () => void;
 }) {
+  const triggerRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  // Fixed-position menu in a portal: never clipped by the card / scroll area.
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
+
+  // Place below the trigger (right-aligned); flip up if it would leave the
+  // viewport; clamp horizontally. Runs before paint, after the menu has a size.
+  useLayoutEffect(() => {
+    if (!menuOpen) {
+      setMenuPos(null);
+      return;
+    }
+    const btn = triggerRef.current?.getBoundingClientRect();
+    const menu = menuRef.current;
+    if (!btn || !menu) return;
+    const margin = 8;
+    const gap = 4;
+    const w = menu.offsetWidth;
+    const h = menu.offsetHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let top = btn.bottom + gap;
+    if (top + h > vh - margin && btn.top - gap - h >= margin) top = btn.top - gap - h;
+    top = Math.max(margin, Math.min(top, vh - margin - h));
+    const left = Math.max(margin, Math.min(btn.right - w, vw - margin - w));
+    setMenuPos({ left, top });
+  }, [menuOpen]);
 
   useEffect(() => {
     if (!menuOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (!menuRef.current?.contains(e.target as Node)) onToggleMenu();
+      const t = e.target as Node;
+      if (triggerRef.current?.contains(t) || menuRef.current?.contains(t)) return;
+      onToggleMenu();
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onToggleMenu();
+    };
+    // A fixed menu would detach from its card on scroll / resize: just close.
+    const onMove = () => onToggleMenu();
     window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onMove);
+    window.addEventListener("scroll", onMove, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onMove);
+      window.removeEventListener("scroll", onMove, true);
+    };
   }, [menuOpen, onToggleMenu]);
 
   return (
@@ -152,7 +195,7 @@ function ProjectCard({
           </div>
         </div>
 
-        <div className="relative" ref={menuRef}>
+        <div className="relative" ref={triggerRef}>
           <button
             type="button"
             className="btn btn-icon home-card-more"
@@ -166,8 +209,19 @@ function ProjectCard({
             <IconMore size={14} />
           </button>
 
-          {menuOpen && (
-            <div className="home-card-menu" onMouseDown={(e) => e.stopPropagation()}>
+          {menuOpen &&
+            createPortal(
+            <div
+              ref={menuRef}
+              className="home-card-menu"
+              role="menu"
+              style={
+                menuPos
+                  ? { left: menuPos.left, top: menuPos.top }
+                  : { left: 0, top: 0, visibility: "hidden" }
+              }
+              onMouseDown={(e) => e.stopPropagation()}
+            >
               <button type="button" className="ctx-item" onClick={onOpen}>
                 <IconFolder size={14} />
                 Open Project
@@ -189,7 +243,8 @@ function ProjectCard({
                 <IconTrash size={14} />
                 Delete Project
               </button>
-            </div>
+            </div>,
+            document.body,
           )}
         </div>
       </div>
@@ -352,9 +407,12 @@ export function HomeScreen() {
 
   async function onDelete(path: string, name: string) {
     setMenuPath(null);
-    const ok = await ask(`Delete project “${name}”? This cannot be undone.`, {
+    const ok = await confirmDialog({
       title: "Delete Project",
-      kind: "warning",
+      message: "This permanently deletes the project file. This cannot be undone.",
+      subject: name,
+      confirmLabel: "Delete",
+      danger: true,
     });
     if (!ok) return;
     setBusy(true);
@@ -392,6 +450,7 @@ export function HomeScreen() {
         </div>
       </header>
 
+      <div className="home-scroll">
       <div className="home-main">
         <section className="home-hero">
           <div className="home-hero-copy">
@@ -513,6 +572,7 @@ export function HomeScreen() {
             </div>
           )}
         </section>
+      </div>
       </div>
     </div>
   );

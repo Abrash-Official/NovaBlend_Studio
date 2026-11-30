@@ -53,6 +53,28 @@ async fn extract_film_frame(
     .map_err(|e| format!("film frame task failed: {e}"))?
 }
 
+/// Fill several filmstrip cells of one clip with few FFmpeg launches (paused only).
+#[tauri::command]
+async fn extract_film_batch(
+    app: AppHandle,
+    path: String,
+    fallback_path: Option<String>,
+    times: Vec<f64>,
+    generation: Option<u64>,
+) -> Result<ffmpeg_engine::FilmBatchResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        ffmpeg_engine::extract_film_batch(
+            &app,
+            &path,
+            fallback_path.as_deref(),
+            times,
+            generation,
+        )
+    })
+    .await
+    .map_err(|e| format!("film batch task failed: {e}"))?
+}
+
 /// Timeline scrolled/zoomed: drop queued filmstrip jobs from older generations.
 /// Returns Rust's current generation (authoritative; frontend resyncs to it).
 #[tauri::command]
@@ -180,6 +202,7 @@ pub fn run() {
             start_background_proxy,
             preview_thumb_path,
             extract_film_frame,
+            extract_film_batch,
             bump_film_generation,
             set_film_playback_active,
             get_projects_dir,

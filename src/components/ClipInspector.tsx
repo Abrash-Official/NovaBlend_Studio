@@ -210,7 +210,7 @@ export function ClipInspector({
 
   return (
     <aside className="panel flex h-full flex-col overflow-hidden">
-      <div className="flex items-center gap-2 border-b border-[var(--line)] px-2 py-2">
+      <div className="panel-header gap-2">
         <span className="inspector-badge">{isMaskClip ? "Mask" : "Video"}</span>
         <div className="min-w-0 flex-1 truncate text-[12px] font-medium" title={clip.name}>
           {clip.name}

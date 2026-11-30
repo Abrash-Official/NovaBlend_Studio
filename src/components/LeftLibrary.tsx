@@ -300,10 +300,10 @@ export function LeftLibrary() {
 
         {libraryTool === "text" && (
           <div className="flex h-full flex-col">
-            <div className="border-b border-[var(--line)] px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-              Text
+            <div className="panel-header">
+              <span className="panel-title">Text</span>
             </div>
-            <div className="flex-1 space-y-2 overflow-auto p-2">
+            <div className="flex-1 space-y-2 overflow-y-auto overflow-x-hidden p-2">
               <p className="text-[11px] text-[var(--muted)]">
                 Click a preset — it lands on T1. Drag on preview to place.
               </p>
@@ -346,10 +346,10 @@ export function LeftLibrary() {
 
         {libraryTool === "stickers" && (
           <div className="flex h-full flex-col">
-            <div className="border-b border-[var(--line)] px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-              Stickers
+            <div className="panel-header">
+              <span className="panel-title">Stickers</span>
             </div>
-            <div className="grid grid-cols-4 gap-1.5 overflow-auto p-2">
+            <div className="grid grid-cols-4 gap-1.5 overflow-y-auto overflow-x-hidden p-2">
               {STICKER_PRESETS.map((emoji) => (
                 <button
                   key={emoji}
@@ -376,26 +376,27 @@ export function LeftLibrary() {
 
         {libraryTool === "effects" && (
           <div className="flex h-full flex-col">
-            <div className="border-b border-[var(--line)] px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-              Effects
+            <div className="panel-header">
+              <span className="panel-title">Effects</span>
             </div>
-            <div className="flex-1 overflow-auto p-2">
+            <div className="flex-1 overflow-y-auto overflow-x-hidden p-2">
               <p className="mb-2 text-[11px] text-[var(--muted)]">
                 Adds a purple block on <strong>F1</strong> — trim length on the timeline.
               </p>
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="lib-grid">
                 {EFFECT_PRESETS.filter((p) => p.id !== "none").map((p) => (
                   <button
                     key={p.id}
                     type="button"
                     className={`lib-card ${activeFxId === p.id ? "active" : ""}`}
+                    title={p.label}
                     onClick={() => applyEffect(p.id)}
                   >
-                    <SceneThumb effectId={p.id} />
-                    <div className="mt-1 flex items-center justify-between gap-1">
-                      <span className="text-left text-[11px] font-medium">{p.label}</span>
-                      <span className="caption-card-tag">{p.group}</span>
+                    <div className="lib-card-thumb">
+                      <SceneThumb effectId={p.id} />
+                      <span className="lib-card-tag">{p.group}</span>
                     </div>
+                    <div className="lib-card-title">{p.label}</div>
                   </button>
                 ))}
               </div>
@@ -405,10 +406,10 @@ export function LeftLibrary() {
 
         {libraryTool === "transitions" && (
           <div className="flex h-full flex-col">
-            <div className="border-b border-[var(--line)] px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-              Transitions
+            <div className="panel-header">
+              <span className="panel-title">Transitions</span>
             </div>
-            <div className="flex-1 space-y-1.5 overflow-auto p-2">
+            <div className="flex-1 space-y-1.5 overflow-y-auto overflow-x-hidden p-2">
               <p className="mb-1 text-[11px] text-[var(--muted)]">
                 Fade edges on the selected video clip.
               </p>
@@ -443,10 +444,10 @@ export function LeftLibrary() {
 
         {libraryTool === "captions" && (
           <div className="flex h-full flex-col">
-            <div className="border-b border-[var(--line)] px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-              Captions
+            <div className="panel-header">
+              <span className="panel-title">Captions</span>
             </div>
-            <div className="flex-1 space-y-2 overflow-auto p-2">
+            <div className="flex-1 space-y-2 overflow-y-auto overflow-x-hidden p-2">
               <p className="text-[11px] text-[var(--muted)]">
                 Styled subtitle presets — edit wording in Properties after adding.
               </p>
@@ -468,29 +469,32 @@ export function LeftLibrary() {
 
         {libraryTool === "filters" && (
           <div className="flex h-full flex-col">
-            <div className="border-b border-[var(--line)] px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-              Filters
+            <div className="panel-header">
+              <span className="panel-title">Filters</span>
             </div>
-            <div className="flex-1 overflow-auto p-2">
+            <div className="flex-1 overflow-y-auto overflow-x-hidden p-2">
               <p className="mb-2 text-[11px] text-[var(--muted)]">
                 Click to place on <strong>F1</strong> · stretch the block to set duration.
               </p>
               <div className="mb-2 text-[11px] font-medium">Gaming</div>
-              <div className="mb-3 grid grid-cols-2 gap-1.5">
+              <div className="lib-grid mb-3">
                 {EFFECT_PRESETS.filter((p) => p.group === "gaming").map((p) => (
                   <button
                     key={p.id}
                     type="button"
                     className={`lib-card ${activeFxId === p.id ? "active" : ""}`}
+                    title={p.label}
                     onClick={() => applyEffect(p.id)}
                   >
-                    <SceneThumb effectId={p.id} />
-                    <div className="mt-1 text-left text-[11px] font-medium">{p.label}</div>
+                    <div className="lib-card-thumb">
+                      <SceneThumb effectId={p.id} />
+                    </div>
+                    <div className="lib-card-title">{p.label}</div>
                   </button>
                 ))}
               </div>
               <div className="mb-2 text-[11px] font-medium">Essentials</div>
-              <div className="grid grid-cols-2 gap-1.5">
+              <div className="lib-grid">
                 {EFFECT_PRESETS.filter(
                   (p) => p.group === "essentials" && p.id !== "none",
                 ).map((p) => (
@@ -498,10 +502,13 @@ export function LeftLibrary() {
                     key={p.id}
                     type="button"
                     className={`lib-card ${activeFxId === p.id ? "active" : ""}`}
+                    title={p.label}
                     onClick={() => applyEffect(p.id)}
                   >
-                    <SceneThumb effectId={p.id} />
-                    <div className="mt-1 text-left text-[11px] font-medium">{p.label}</div>
+                    <div className="lib-card-thumb">
+                      <SceneThumb effectId={p.id} />
+                    </div>
+                    <div className="lib-card-title">{p.label}</div>
                   </button>
                 ))}
               </div>
