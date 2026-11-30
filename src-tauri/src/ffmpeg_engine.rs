@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 use tauri::AppHandle;
 
 fn default_volume() -> f64 {
@@ -2069,71 +2071,300 @@ pub fn preview_thumb_path(preview_path: &str) -> Option<String> {
     }
 }
 
+/// Cache token for filmstrip frames: path + size + mtime (same inputs as the
+/// waveform cache), so a file replaced at the same path never serves stale thumbs.
 fn film_token(path: &str) -> String {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut h = DefaultHasher::new();
     path.hash(&mut h);
+    if let Ok(m) = std::fs::metadata(path) {
+        m.len().hash(&mut h);
+        if let Ok(t) = m.modified() {
+            if let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) {
+                d.as_secs().hash(&mut h);
+            }
+        }
+    }
     format!("{:x}", h.finish())
 }
 
-static FILM_SLOTS: std::sync::Mutex<u32> = std::sync::Mutex::new(2);
+/// Latest scroll/zoom generation seen from the timeline. Requests tagged with an
+/// older generation are dropped before they spawn FFmpeg.
+static FILM_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Unique suffix for temp output files (two jobs for the same frame never collide).
+static FILM_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// True while the preview is playing: filmstrip work drops to 1 idle-priority
+/// process so it never starves playback.
+static FILM_PLAYBACK_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Bounded pool for concurrent filmstrip FFmpeg processes.
+struct FilmPool {
+    in_use: Mutex<usize>,
+    cv: Condvar,
+    /// Limit while paused: (cpus / 2) clamped to 4..=6.
+    max_paused: usize,
+}
+
+fn film_pool() -> &'static FilmPool {
+    static POOL: OnceLock<FilmPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(8);
+        FilmPool {
+            in_use: Mutex::new(0),
+            cv: Condvar::new(),
+            max_paused: (cpus / 2).clamp(4, 6),
+        }
+    })
+}
+
+fn film_playback_active() -> bool {
+    FILM_PLAYBACK_ACTIVE.load(Ordering::Acquire)
+}
+
+/// No new filmstrip FFmpeg for this long after Play is pressed, so the preview
+/// gets the CPU / disk / decoder to seek and start smoothly.
+const FILM_PLAY_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
+/// When playback last started (None while paused).
+static FILM_PLAYBACK_SINCE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// Current concurrency limit: 0 during the play-start grace period, 1 while
+/// playing, 4-6 while paused.
+fn film_slot_limit(pool: &FilmPool) -> usize {
+    if !film_playback_active() {
+        return pool.max_paused;
+    }
+    let since = *FILM_PLAYBACK_SINCE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    match since {
+        Some(t) if t.elapsed() < FILM_PLAY_GRACE => 0,
+        _ => 1,
+    }
+}
+
+/// Preview started / stopped playing. Pausing wakes waiters so the full limit
+/// applies at once. (Waiters re-check every 100ms, which ends the grace period.)
+pub fn set_film_playback_active(playing: bool) {
+    let prev = FILM_PLAYBACK_ACTIVE.swap(playing, Ordering::AcqRel);
+    if prev != playing {
+        *FILM_PLAYBACK_SINCE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = playing.then(std::time::Instant::now);
+        film_pool().cv.notify_all();
+    }
+}
+
+/// Returned slot goes back to the pool on drop (also on early return / panic).
+struct FilmSlot;
+
+impl Drop for FilmSlot {
+    fn drop(&mut self) {
+        let pool = film_pool();
+        let mut in_use = pool.in_use.lock().unwrap_or_else(|e| e.into_inner());
+        *in_use = in_use.saturating_sub(1);
+        // notify_all: waiters re-check both staleness and the (possibly changed) limit.
+        pool.cv.notify_all();
+    }
+}
+
+fn film_is_stale(generation: u64) -> bool {
+    generation < FILM_GENERATION.load(Ordering::Acquire)
+}
+
+/// Record a newer timeline generation and wake waiters so stale ones can bail out.
+/// Returns the current (authoritative) generation, which may be higher than the
+/// one passed in (e.g. after a frontend reload).
+pub fn bump_film_generation(generation: u64) -> u64 {
+    let prev = FILM_GENERATION.fetch_max(generation, Ordering::AcqRel);
+    if generation > prev {
+        film_pool().cv.notify_all();
+    }
+    prev.max(generation)
+}
+
+/// Wait for a free slot. Returns None as soon as the request becomes stale.
+fn acquire_film_slot(generation: u64) -> Option<FilmSlot> {
+    let pool = film_pool();
+    let mut in_use = pool.in_use.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if film_is_stale(generation) {
+            return None;
+        }
+        if *in_use < film_slot_limit(pool) {
+            *in_use += 1;
+            return Some(FilmSlot);
+        }
+        // Timed wait as a safety net; generation / playback changes also notify.
+        in_use = pool
+            .cv
+            .wait_timeout(in_use, std::time::Duration::from_millis(100))
+            .map(|(g, _)| g)
+            .unwrap_or_else(|e| e.into_inner().0);
+    }
+}
+
+/// Filmstrip FFmpeg runs at idle priority while playing, below-normal otherwise,
+/// and never opens a console window.
+fn set_film_process_flags(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        let priority = if film_playback_active() {
+            IDLE_PRIORITY_CLASS
+        } else {
+            BELOW_NORMAL_PRIORITY_CLASS
+        };
+        cmd.creation_flags(CREATE_NO_WINDOW | priority);
+    }
+    let _ = cmd;
+}
+
+/// Grab the nearest keyframe at `time` from `source` into `out` (atomic rename).
+fn run_film_ffmpeg(ffmpeg: &Path, source: &str, time: f64, out: &Path) -> bool {
+    let seq = FILM_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = out.with_extension(format!("tmp{seq}.jpg"));
+    let tmp_str = tmp.to_string_lossy().to_string();
+    let ss = format!("{:.3}", time.max(0.0));
+    // -noaccurate_seek + input -ss: decode only the keyframe at/before `time`
+    // (no P/B-frame walk). Autorotate stays on (FFmpeg default) so phone footage
+    // is upright on the strip.
+    let mut cmd = Command::new(ffmpeg);
+    set_film_process_flags(&mut cmd);
+    let ok = cmd
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-noaccurate_seek",
+            "-ss",
+            &ss,
+            // One keyframe per process: 1 thread is about as fast and halves contention.
+            "-threads",
+            "1",
+            "-i",
+            source,
+            "-map",
+            "0:v:0",
+            "-an",
+            "-sn",
+            "-dn",
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=160:-2",
+            "-q:v",
+            "5",
+            &tmp_str,
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+
+    let written = ok && tmp.metadata().map(|m| m.len() > 200).unwrap_or(false);
+    if written && std::fs::rename(&tmp, out).is_ok() {
+        return true;
+    }
+    let _ = std::fs::remove_file(&tmp);
+    // Another job may have produced the same frame in the meantime.
+    out.metadata().map(|m| m.len() > 200).unwrap_or(false)
+}
+
+/// Result of one filmstrip request. `stale` = dropped because a newer timeline
+/// generation exists; `generation` is Rust's current (authoritative) value so the
+/// frontend can resync after a reload and retry.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilmFrameResult {
+    pub path: Option<String>,
+    pub stale: bool,
+    pub generation: u64,
+}
+
+fn film_hit(out: &Path) -> FilmFrameResult {
+    FilmFrameResult {
+        path: Some(out.to_string_lossy().to_string()),
+        stale: false,
+        generation: FILM_GENERATION.load(Ordering::Acquire),
+    }
+}
+
+fn film_stale() -> FilmFrameResult {
+    FilmFrameResult {
+        path: None,
+        stale: true,
+        generation: FILM_GENERATION.load(Ordering::Acquire),
+    }
+}
 
 /// Extract one filmstrip JPEG via FFmpeg (works for HEVC; HTMLVideo often blacks out).
-pub fn extract_film_frame(app: &AppHandle, path: &str, time: f64) -> Result<String, String> {
+///
+/// - Disk-cache hits return immediately, before any generation check.
+/// - `generation`: timeline scroll/zoom generation; stale requests return
+///   `stale: true` without spawning FFmpeg.
+/// - `fallback_path`: used when `path` has no frame at `time` (e.g. the ~60s HEVC
+///   head proxy while the full proxy is still building).
+pub fn extract_film_frame(
+    app: &AppHandle,
+    path: &str,
+    time: f64,
+    generation: Option<u64>,
+    fallback_path: Option<&str>,
+) -> Result<FilmFrameResult, String> {
     let bucket = (time.max(0.0) * 2.0).floor() / 2.0; // 0.5s buckets
     let out = proxies_dir()?.join(format!("{}_f_{bucket:.1}.jpg", film_token(path)));
     if out.exists() && out.metadata().map(|m| m.len() > 200).unwrap_or(false) {
-        return Ok(out.to_string_lossy().to_string());
+        return Ok(film_hit(&out));
     }
 
-    loop {
-        {
-            let mut n = FILM_SLOTS.lock().unwrap_or_else(|e| e.into_inner());
-            if *n > 0 {
-                *n -= 1;
-                break;
-            }
+    let generation = match generation {
+        Some(g) => {
+            bump_film_generation(g);
+            g
         }
-        std::thread::sleep(std::time::Duration::from_millis(30));
+        // Untagged callers are never treated as stale.
+        None => u64::MAX,
+    };
+
+    // Stale before waiting, and re-checked right after a slot is granted.
+    let Some(_slot) = acquire_film_slot(generation) else {
+        return Ok(film_stale());
+    };
+    if film_is_stale(generation) {
+        return Ok(film_stale());
+    }
+    // A job for the same frame (e.g. from an older generation) may have finished
+    // while this one waited.
+    if out.metadata().map(|m| m.len() > 200).unwrap_or(false) {
+        return Ok(film_hit(&out));
     }
 
-    let result = (|| {
-        let ffmpeg = resolve_ffmpeg_path(app)?;
-        let ss = format!("{:.3}", time.max(0.0));
-        let out_str = out.to_string_lossy().to_string();
-        // autorotate so phone HEVC thumbs are upright and readable on the strip
-        let status = Command::new(&ffmpeg)
-            .args([
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-ss",
-                &ss,
-                "-i",
-                path,
-                "-frames:v",
-                "1",
-                "-vf",
-                "scale=180:-2",
-                "-q:v",
-                "4",
-                &out_str,
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map_err(|e| format!("film frame ffmpeg: {e}"))?;
-        if !status.success() || !out.exists() {
-            return Err("Could not extract film frame".into());
-        }
-        Ok(out_str)
-    })();
+    let ffmpeg = resolve_ffmpeg_path(app)?;
+    if run_film_ffmpeg(&ffmpeg, path, time, &out) {
+        return Ok(film_hit(&out));
+    }
 
-    let mut n = FILM_SLOTS.lock().unwrap_or_else(|e| e.into_inner());
-    *n += 1;
-    result
+    if let Some(fb) = fallback_path.filter(|fb| !fb.is_empty() && *fb != path) {
+        if film_is_stale(generation) {
+            return Ok(film_stale());
+        }
+        // Cached under the primary path's key: once the full proxy replaces the
+        // head proxy the path (and key) changes and frames are re-read from it.
+        if run_film_ffmpeg(&ffmpeg, fb, time, &out) {
+            return Ok(film_hit(&out));
+        }
+    }
+
+    Err(format!("FFmpeg produced no frame at {time:.2}s"))
 }
 
 fn waveforms_dir() -> Result<PathBuf, String> {

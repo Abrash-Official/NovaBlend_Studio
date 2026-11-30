@@ -21,6 +21,7 @@ import {
 import { rulerTicks } from "../lib/timelineRuler";
 import { ClipWaveform } from "./ClipWaveform";
 import { ClipFilmstrip } from "./ClipFilmstrip";
+import { bumpFilmGeneration, setFilmPlaybackActive } from "../lib/filmstrip";
 import {
   IconAdd,
   IconBringForward,
@@ -91,6 +92,8 @@ type CtxMenu = {
 const LANE_GAP = 3;
 const LANE_PAD = 5;
 const TRACK_HEADER_W = 100;
+/** Length of the HEVC edit "head" proxy (see start_background_proxy in Rust). */
+const HEAD_PROXY_SECONDS = 60;
 
 /** CapCut-like: text thin, video tall (film + wave), audio mid with dense wave. */
 function clipHeightForKind(kind: TrackKind): number {
@@ -291,6 +294,18 @@ export function Timeline() {
     return () => clearTimeout(id);
   }, [zoomUi, setZoom]);
 
+  // New zoom level: filmstrip jobs queued for the old one are now stale.
+  useEffect(() => {
+    bumpFilmGeneration();
+  }, [zoom]);
+
+  // Playback-first: backend drops filmstrip work to 1 idle-priority FFmpeg while playing.
+  const isPlaying = useEditorStore((s) => s.isPlaying);
+  useEffect(() => {
+    setFilmPlaybackActive(isPlaying);
+  }, [isPlaying]);
+  useEffect(() => () => setFilmPlaybackActive(false), []);
+
   const widthPx = useMemo(
     () => Math.max(800, duration * zoom),
     [duration, zoom],
@@ -317,7 +332,17 @@ export function Timeline() {
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const onScroll = () => setScrollLeft(el.scrollLeft);
+    // Only horizontal moves change the filmstrip plan. Bumping the generation on a
+    // vertical-only scroll made the backend drop in-flight requests while no
+    // filmstrip re-planned to re-request them (cells stuck on the blur).
+    let lastLeft = el.scrollLeft;
+    const onScroll = () => {
+      const left = el.scrollLeft;
+      if (left === lastLeft) return;
+      lastLeft = left;
+      bumpFilmGeneration();
+      setScrollLeft(left);
+    };
     const ro = new ResizeObserver(() => setViewportWidth(el.clientWidth));
     el.addEventListener("scroll", onScroll, { passive: true });
     ro.observe(el);
@@ -1011,6 +1036,16 @@ export function Timeline() {
                         mediaItem?.path ||
                         ""
                       : "";
+                  // Original file: fallback for frames the preview file lacks.
+                  const filmOriginal = clip.mediaPath || mediaItem?.path || "";
+                  // HEVC "head" proxy only covers source 0-60s until the full
+                  // proxy is ready; read later frames from the original.
+                  const filmPrimaryMax =
+                    mediaItem?.proxyStatus === "head" &&
+                    filmOriginal &&
+                    filmPath !== filmOriginal
+                      ? HEAD_PROXY_SECONDS - 1
+                      : undefined;
                   const mediaDur = Math.max(
                     0.05,
                     mediaItem?.duration || clip.outPoint || clip.duration,
@@ -1122,6 +1157,8 @@ export function Timeline() {
                               scrollLeft={scrollLeft}
                               viewportWidth={viewportWidth}
                               fallbackThumb={thumb}
+                              fallbackPath={filmOriginal || undefined}
+                              primaryMaxTime={filmPrimaryMax}
                             />
                           )}
 

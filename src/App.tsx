@@ -11,7 +11,7 @@ import { useAutoSave } from "./hooks/useAutoSave";
 import { useEditorHotkeys } from "./hooks/useEditorHotkeys";
 import { importMediaFiles, pathsFromDrop } from "./lib/importMediaFiles";
 import { useUiZoomHotkeys } from "./lib/uiZoom";
-import { useEditorStore } from "./store/editorStore";
+import { clampLayout, useEditorStore } from "./store/editorStore";
 
 type ResizeAxis = "left" | "right" | "timeline" | null;
 
@@ -33,6 +33,7 @@ export default function App() {
   const dragRef = useRef<{ axis: ResizeAxis; start: number; value: number } | null>(
     null,
   );
+  const shellRef = useRef<HTMLDivElement>(null);
 
   const onResizeStart = useCallback(
     (axis: Exclude<ResizeAxis, null>, clientPos: number) => {
@@ -48,20 +49,50 @@ export default function App() {
     [leftWidth, rightWidth, timelineHeight],
   );
 
+  // Live resize: write the CSS variable straight onto the shell once per frame and
+  // only commit to the store on mouse up. Updating the store on every mousemove
+  // re-rendered the whole editor (timeline, filmstrips, preview) and made dragging lag.
   useEffect(() => {
     if (!resizing) return;
+    const d = dragRef.current;
+    const shell = shellRef.current;
+    if (!d?.axis || !shell) return;
+
+    const key =
+      d.axis === "left"
+        ? "leftWidth"
+        : d.axis === "right"
+          ? "rightWidth"
+          : "timelineHeight";
+    const cssVar =
+      d.axis === "left" ? "--left-w" : d.axis === "right" ? "--right-w" : "--timeline-h";
+
+    let latest = d.value;
+    let pending = d.value;
+    let raf = 0;
+
+    const flush = () => {
+      raf = 0;
+      if (pending === latest) return;
+      latest = pending;
+      shell.style.setProperty(cssVar, `${latest}px`);
+    };
+
     const onMove = (e: MouseEvent) => {
-      const d = dragRef.current;
-      if (!d?.axis) return;
-      if (d.axis === "left") {
-        setLayoutSize({ leftWidth: d.value + (e.clientX - d.start) });
-      } else if (d.axis === "right") {
-        setLayoutSize({ rightWidth: d.value - (e.clientX - d.start) });
-      } else if (d.axis === "timeline") {
-        setLayoutSize({ timelineHeight: d.value - (e.clientY - d.start) });
-      }
+      const delta =
+        d.axis === "left"
+          ? e.clientX - d.start
+          : d.axis === "right"
+            ? -(e.clientX - d.start)
+            : -(e.clientY - d.start);
+      pending = clampLayout(key, d.value + delta);
+      if (!raf) raf = requestAnimationFrame(flush);
     };
     const onUp = () => {
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      flush();
+      setLayoutSize({ [key]: pending });
       dragRef.current = null;
       setResizing(null);
     };
@@ -71,6 +102,7 @@ export default function App() {
       resizing === "timeline" ? "row-resize" : "col-resize";
     document.body.style.userSelect = "none";
     return () => {
+      if (raf) cancelAnimationFrame(raf);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
       document.body.style.cursor = "";
@@ -124,6 +156,7 @@ export default function App() {
 
   return (
     <div
+      ref={shellRef}
       className="app-shell"
       style={
         {

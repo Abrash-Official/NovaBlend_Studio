@@ -1402,6 +1402,16 @@ button {
   background-position: left center;
   opacity: 0.85;
 }
+/* Blurred backdrop under filmstrip cells: never shows black while scrolling. */
+.tl-filmstrip-backdrop {
+  position: absolute;
+  /* bleed past the edges so the blur has no dark rim (strip clips overflow) */
+  inset: -6px;
+  background-size: auto 100%;
+  background-repeat: repeat-x;
+  background-position: left center;
+  filter: blur(4px) brightness(0.85);
+}
 .tl-filmstrip-cells {
   position: relative;
   height: 100%;
@@ -1423,6 +1433,15 @@ button {
   object-fit: cover;
   object-position: center;
   pointer-events: none;
+  /* Exact frame snaps in: blur clears almost instantly when it arrives. */
+  transition:
+    filter 40ms linear,
+    transform 40ms linear;
+}
+/* Placeholder (nearest frame / Media Bin thumb) while the exact frame loads. */
+.tl-filmstrip-cell img.tl-film-approx {
+  filter: blur(4px) brightness(0.85);
+  transform: scale(1.08);
 }
 .tl-filmstrip-cell-ph {
   width: 100%;

@@ -42,6 +42,18 @@ const defaultTracks: Track[] = [
 
 const LAYOUT_DEFAULTS = { leftWidth: 300, rightWidth: 280, timelineHeight: 280 };
 
+/** Min/max for each resizable panel (px). Shared by the store and the live drag. */
+export const LAYOUT_LIMITS = {
+  leftWidth: [220, 520],
+  rightWidth: [200, 480],
+  timelineHeight: [180, 560],
+} as const;
+
+export function clampLayout(key: keyof typeof LAYOUT_LIMITS, value: number) {
+  const [min, max] = LAYOUT_LIMITS[key];
+  return Math.min(max, Math.max(min, value));
+}
+
 function kindLabel(kind: Track["kind"], n: number) {
   if (kind === "video") return `V${n}`;
   if (kind === "audio") return `A${n}`;
@@ -775,15 +787,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((s) => ({
       layoutLeftWidth:
         patch.leftWidth !== undefined
-          ? Math.min(520, Math.max(220, patch.leftWidth))
+          ? clampLayout("leftWidth", patch.leftWidth)
           : s.layoutLeftWidth,
       layoutRightWidth:
         patch.rightWidth !== undefined
-          ? Math.min(480, Math.max(200, patch.rightWidth))
+          ? clampLayout("rightWidth", patch.rightWidth)
           : s.layoutRightWidth,
       layoutTimelineHeight:
         patch.timelineHeight !== undefined
-          ? Math.min(560, Math.max(180, patch.timelineHeight))
+          ? clampLayout("timelineHeight", patch.timelineHeight)
           : s.layoutTimelineHeight,
     })),
   isClipLocked: (clipId) => {

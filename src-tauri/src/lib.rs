@@ -37,12 +37,33 @@ async fn extract_film_frame(
     app: AppHandle,
     path: String,
     time: f64,
-) -> Result<String, String> {
+    generation: Option<u64>,
+    fallback_path: Option<String>,
+) -> Result<ffmpeg_engine::FilmFrameResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        ffmpeg_engine::extract_film_frame(&app, &path, time)
+        ffmpeg_engine::extract_film_frame(
+            &app,
+            &path,
+            time,
+            generation,
+            fallback_path.as_deref(),
+        )
     })
     .await
     .map_err(|e| format!("film frame task failed: {e}"))?
+}
+
+/// Timeline scrolled/zoomed: drop queued filmstrip jobs from older generations.
+/// Returns Rust's current generation (authoritative; frontend resyncs to it).
+#[tauri::command]
+fn bump_film_generation(generation: u64) -> u64 {
+    ffmpeg_engine::bump_film_generation(generation)
+}
+
+/// Preview playback on/off: throttles filmstrip extraction while playing.
+#[tauri::command]
+fn set_film_playback_active(playing: bool) {
+    ffmpeg_engine::set_film_playback_active(playing);
 }
 
 #[tauri::command]
@@ -159,6 +180,8 @@ pub fn run() {
             start_background_proxy,
             preview_thumb_path,
             extract_film_frame,
+            bump_film_generation,
+            set_film_playback_active,
             get_projects_dir,
             get_app_workdir,
             get_media_server_url,

@@ -253,8 +253,13 @@ export async function previewThumbPath(previewPath: string) {
   return invoke<string | null>("preview_thumb_path", { previewPath });
 }
 
+/** Untagged request (never stale). Filmstrips use captureFilmFrame in filmstrip.ts. */
 export async function extractFilmFrame(path: string, time: number) {
-  return invoke<string>("extract_film_frame", { path, time });
+  const res = await invoke<{ path: string | null }>("extract_film_frame", {
+    path,
+    time,
+  });
+  return res.path;
 }
 
 export interface ProxyReadyEvent {
