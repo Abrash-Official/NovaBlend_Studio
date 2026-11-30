@@ -152,6 +152,54 @@ button {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
+.zoom-control {
+  display: flex;
+  align-items: center;
+  height: 22px;
+  margin-left: 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg-2);
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.zoom-btn {
+  width: 20px;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.zoom-btn:hover:not(:disabled) {
+  background: var(--bg-3);
+  color: var(--text);
+}
+.zoom-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.zoom-input {
+  width: 30px;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  text-align: right;
+  outline: none;
+}
+.zoom-input:focus {
+  background: var(--bg-3);
+}
+.zoom-pct {
+  padding-right: 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .window-controls {
   display: flex;
   align-items: stretch;

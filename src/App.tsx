@@ -10,6 +10,7 @@ import { Toolbar } from "./components/Toolbar";
 import { useAutoSave } from "./hooks/useAutoSave";
 import { useEditorHotkeys } from "./hooks/useEditorHotkeys";
 import { importMediaFiles, pathsFromDrop } from "./lib/importMediaFiles";
+import { useUiZoomHotkeys } from "./lib/uiZoom";
 import { useEditorStore } from "./store/editorStore";
 
 type ResizeAxis = "left" | "right" | "timeline" | null;
@@ -77,6 +78,7 @@ export default function App() {
     };
   }, [resizing, setLayoutSize]);
 
+  useUiZoomHotkeys();
   useEditorHotkeys(view === "editor");
   useAutoSave(view === "editor");
 

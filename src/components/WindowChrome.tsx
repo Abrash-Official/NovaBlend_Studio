@@ -1,5 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ReactNode } from "react";
+import { ZoomControl } from "./ZoomControl";
 
 /** Frameless window drag strip + min/max/close (used on Home when Toolbar is hidden). */
 export function WindowChrome({
@@ -30,6 +31,7 @@ export function WindowChrome({
       </div>
       <div className="titlebar-spacer" data-tauri-drag-region />
       {children}
+      <ZoomControl />
       <div className="window-controls">
         <button
           type="button"

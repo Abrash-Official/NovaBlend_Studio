@@ -23,6 +23,9 @@ export function ShortcutsDialog({
     { keys: "[ / ]", action: "Trim in / out by 0.1s" },
     { keys: "Home", action: "Jump playhead to start" },
     { keys: "Esc", action: "Deselect clip" },
+    { keys: "Ctrl + = / Ctrl + -", action: "Zoom whole window in / out (10% steps)" },
+    { keys: "Ctrl + Mouse wheel", action: "Zoom whole window in / out" },
+    { keys: "Ctrl + 0", action: "Reset zoom to 100%" },
   ];
 
   return (

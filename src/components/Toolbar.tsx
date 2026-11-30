@@ -9,6 +9,7 @@ import { saveCurrentProject } from "../lib/saveProject";
 import { OpenProjectDialog } from "./OpenProjectDialog";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 import { IconImport } from "./Icons";
+import { ZoomControl } from "./ZoomControl";
 
 function formatEta(seconds: number) {
   if (!Number.isFinite(seconds) || seconds <= 0) return "…";
@@ -345,6 +346,8 @@ export function Toolbar() {
       >
         {exporting ? "Exporting…" : "Export"}
       </button>
+
+      <ZoomControl />
 
       <div className="window-controls">
         <button
