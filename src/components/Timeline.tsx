@@ -1,4 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { TimelineHScroll } from "./TimelineHScroll";
 import { isAdjustClip } from "../lib/adjustLayers";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -313,6 +314,14 @@ export function Timeline() {
     [duration, zoom],
   );
   const ticks = useMemo(() => rulerTicks(duration, zoom), [duration, zoom]);
+  // Long media makes thousands of ticks; only the ones on screen are rendered
+  // (rebuilding all of them on every scroll event dropped scrolling to ~8 fps).
+  const visibleTicks = useMemo(() => {
+    const margin = Math.max(400, viewportWidth);
+    const t0 = (scrollLeft - margin) / Math.max(1, zoom);
+    const t1 = (scrollLeft + viewportWidth + margin) / Math.max(1, zoom);
+    return ticks.filter((k) => k.t >= t0 && k.t <= t1);
+  }, [ticks, scrollLeft, viewportWidth, zoom]);
   const playheadElRef = useRef<HTMLDivElement>(null);
 
   // Smooth playhead via DOM only — never rewritten by React style each render
@@ -321,6 +330,9 @@ export function Timeline() {
       const el = playheadElRef.current;
       if (!el) return;
       el.style.transform = `translate3d(${TRACK_HEADER_W + t * zoomRef.current}px, 0, 0)`;
+      // Behind the pinned track headers when scrolled past it.
+      const sc = scrollRef.current;
+      el.style.visibility = sc && t * zoomRef.current < sc.scrollLeft - 2 ? "hidden" : "";
     };
     apply(getLivePlayhead());
     return subscribeLivePlayhead(apply);
@@ -329,6 +341,8 @@ export function Timeline() {
     const el = playheadElRef.current;
     if (!el) return;
     el.style.transform = `translate3d(${TRACK_HEADER_W + getLivePlayhead() * zoom}px, 0, 0)`;
+    const sc = scrollRef.current;
+    el.style.visibility = sc && getLivePlayhead() * zoom < sc.scrollLeft - 2 ? "hidden" : "";
   }, [zoom]);
 
   useEffect(() => {
@@ -338,12 +352,23 @@ export function Timeline() {
     // vertical-only scroll made the backend drop in-flight requests while no
     // filmstrip re-planned to re-request them (cells stuck on the blur).
     let lastLeft = el.scrollLeft;
+    let raf = 0;
+    // Scrollbar drags fire several scroll events per frame: re-render once per frame.
     const onScroll = () => {
-      const left = el.scrollLeft;
-      if (left === lastLeft) return;
-      lastLeft = left;
-      bumpFilmGeneration();
-      setScrollLeft(left);
+      const ph = playheadElRef.current;
+      if (ph) {
+        ph.style.visibility =
+          getLivePlayhead() * zoomRef.current < el.scrollLeft - 2 ? "hidden" : "";
+      }
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        const left = el.scrollLeft;
+        if (left === lastLeft) return;
+        lastLeft = left;
+        bumpFilmGeneration();
+        setScrollLeft(left);
+      });
     };
     const ro = new ResizeObserver(() => setViewportWidth(el.clientWidth));
     el.addEventListener("scroll", onScroll, { passive: true });
@@ -351,6 +376,7 @@ export function Timeline() {
     setScrollLeft(el.scrollLeft);
     setViewportWidth(el.clientWidth);
     return () => {
+      cancelAnimationFrame(raf);
       el.removeEventListener("scroll", onScroll);
       ro.disconnect();
     };
@@ -959,18 +985,18 @@ export function Timeline() {
 
       <div
         ref={scrollRef}
-        className="relative min-h-0 flex-1 overflow-auto"
+        className="tl-scroll relative min-h-0 flex-1 overflow-auto"
       >
         <div style={{ width: widthPx + TRACK_HEADER_W, minHeight: 24 + tracksBodyHeight }}>
-          <div className="sticky top-0 z-20 flex h-6 border-b border-[var(--line)] bg-[var(--bg-2)]">
-            <div className="shrink-0 border-r border-[var(--line)]" style={{ width: TRACK_HEADER_W }} />
+          <div className="sticky top-0 z-[50] flex h-6 border-b border-[var(--line)] bg-[var(--bg-2)]">
+            <div className="tl-corner sticky left-0 shrink-0 border-r border-[var(--line)] bg-[var(--bg-2)]" style={{ width: TRACK_HEADER_W }} />
             <div
               className="relative flex-1 cursor-ew-resize"
               data-ruler="1"
               style={{ width: widthPx }}
               onMouseDown={beginPlayheadScrub}
             >
-              {ticks.map(({ t, major, label }) => (
+              {visibleTicks.map(({ t, major, label }) => (
                 <div
                   key={t}
                   className={`pointer-events-none absolute top-0 h-full border-l text-[10px] ${
@@ -993,7 +1019,7 @@ export function Timeline() {
                 if (el) trackRowRefs.current.set(track.index, el);
                 else trackRowRefs.current.delete(track.index);
               }}
-              className="flex shrink-0 overflow-hidden border-b border-[var(--line)]"
+              className="flex shrink-0 overflow-clip border-b border-[var(--line)]"
               style={{
                 height,
                 minHeight: height,
@@ -1004,7 +1030,7 @@ export function Timeline() {
                     : undefined,
               }}
             >
-              <div className="track-header flex w-[100px] shrink-0 flex-col justify-center gap-1 overflow-hidden border-r border-[var(--line)] bg-[var(--bg-2)] px-1.5 text-xs text-[var(--muted)]">
+              <div className="track-header sticky left-0 z-[45] flex w-[100px] shrink-0 flex-col justify-center gap-1 overflow-hidden border-r border-[var(--line)] bg-[var(--bg-2)] px-1.5 text-xs text-[var(--muted)]">
                 <div className="flex items-center gap-1">
                   <div className="min-w-0 flex-1 truncate font-medium text-[var(--text)]">
                     {track.name}
@@ -1456,6 +1482,7 @@ export function Timeline() {
           </div>
         </div>
       </div>
+      <TimelineHScroll scrollRef={scrollRef} leftInset={TRACK_HEADER_W} />
 
       {menu &&
         menuClip &&
