@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   DEFAULT_EFFECTS,
   EFFECT_PRESETS,
@@ -18,7 +19,9 @@ import {
   IconText,
   IconTransitions,
 } from "./Icons";
-import { FrameBar, LookThumb } from "./library/FrameCards";
+import { FrameBar, LibrarySearch, LookThumb, matchesSearch } from "./library/FrameCards";
+import { beginLibraryDrag, fmtDropTime } from "../lib/libraryDrag";
+import { useLibraryFrame } from "../lib/libraryFrame";
 
 const TOOLS: { id: LibraryTool; label: string; icon: typeof IconMedia }[] = [
   { id: "media", label: "Media", icon: IconMedia },
@@ -260,8 +263,39 @@ export function LeftLibrary() {
         ? selected.effects.effect
         : null;
 
+  const [query, setQuery] = useState("");
+  useEffect(() => setQuery(""), [libraryTool]);
+  const { frame } = useLibraryFrame();
+
   function applyEffect(effectId: string) {
     addFxClip(effectId);
+  }
+
+  /** Filter/effect card: click = add at playhead, drag = drop anywhere on the timeline. */
+  function lookCard(p: (typeof EFFECT_PRESETS)[number], tag?: string) {
+    return (
+      <button
+        key={p.id}
+        type="button"
+        className={`lib-card ${activeFxId === p.id ? "active" : ""}`}
+        title={`${p.label} — click: add at playhead · drag: drop on the timeline`}
+        onClick={() => applyEffect(p.id)}
+        onPointerDown={(e) =>
+          beginLibraryDrag(e, {
+            label: p.label,
+            image: frame?.url,
+            hint: (pt) => (pt.time !== null ? `add at ${fmtDropTime(pt.time)}` : null),
+            onDrop: (pt) => addFxClip(p.id, { start: pt.time ?? 0 }),
+          })
+        }
+      >
+        <div className="lib-card-thumb">
+          <LookThumb effectId={p.id} fallback={<SceneThumb effectId={p.id} />} />
+          {tag && <span className="lib-card-tag">{tag}</span>}
+        </div>
+        <div className="lib-card-title">{p.label}</div>
+      </button>
+    );
   }
 
   function applyTransition(id: string) {
@@ -382,26 +416,18 @@ export function LeftLibrary() {
             </div>
             <div className="flex-1 overflow-y-auto overflow-x-hidden p-2">
               <FrameBar />
+              <LibrarySearch value={query} onChange={setQuery} placeholder="Search effects" />
               <p className="mb-2 text-[11px] text-[var(--muted)]">
-                Adds a purple block on <strong>F1</strong> — trim length on the timeline.
+                Click to add at the playhead, or drag onto the timeline at any time.
               </p>
               <div className="lib-grid">
-                {EFFECT_PRESETS.filter((p) => p.id !== "none").map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`lib-card ${activeFxId === p.id ? "active" : ""}`}
-                    title={p.label}
-                    onClick={() => applyEffect(p.id)}
-                  >
-                    <div className="lib-card-thumb">
-                      <LookThumb effectId={p.id} fallback={<SceneThumb effectId={p.id} />} />
-                      <span className="lib-card-tag">{p.group}</span>
-                    </div>
-                    <div className="lib-card-title">{p.label}</div>
-                  </button>
-                ))}
+                {EFFECT_PRESETS.filter(
+                  (p) => p.id !== "none" && matchesSearch(query, p.label, p.group),
+                ).map((p) => lookCard(p, p.group))}
               </div>
+              {!EFFECT_PRESETS.some((p) => p.id !== "none" && matchesSearch(query, p.label, p.group)) && (
+                <p className="lib-empty">No effects match “{query}”.</p>
+              )}
             </div>
           </div>
         )}
@@ -412,10 +438,11 @@ export function LeftLibrary() {
               <span className="panel-title">Transitions</span>
             </div>
             <div className="flex-1 space-y-1.5 overflow-y-auto overflow-x-hidden p-2">
+              <LibrarySearch value={query} onChange={setQuery} placeholder="Search transitions" />
               <p className="mb-1 text-[11px] text-[var(--muted)]">
                 Fade edges on the selected video clip.
               </p>
-              {TRANSITION_PRESETS.map((p) => {
+              {TRANSITION_PRESETS.filter((p) => matchesSearch(query, p.label)).map((p) => {
                 const active =
                   !!selected &&
                   selected.trackKind === "video" &&
@@ -450,11 +477,12 @@ export function LeftLibrary() {
               <span className="panel-title">Captions</span>
             </div>
             <div className="flex-1 space-y-2 overflow-y-auto overflow-x-hidden p-2">
+              <LibrarySearch value={query} onChange={setQuery} placeholder="Search caption styles" />
               <p className="text-[11px] text-[var(--muted)]">
                 Styled subtitle presets — edit wording in Properties after adding.
               </p>
               <div className="grid grid-cols-1 gap-1.5">
-                {CAPTION_PRESETS.map((p) => (
+                {CAPTION_PRESETS.filter((p) => matchesSearch(query, p.label, p.tag, p.sample)).map((p) => (
                   <CaptionCard
                     key={p.label}
                     {...p}
@@ -476,45 +504,27 @@ export function LeftLibrary() {
             </div>
             <div className="flex-1 overflow-y-auto overflow-x-hidden p-2">
               <FrameBar />
+              <LibrarySearch value={query} onChange={setQuery} placeholder="Search filters" />
               <p className="mb-2 text-[11px] text-[var(--muted)]">
-                Click to place on <strong>F1</strong> · stretch the block to set duration.
+                Click to add at the playhead, or drag onto the timeline. Stretch the block to set its length.
               </p>
-              <div className="mb-2 text-[11px] font-medium">Gaming</div>
-              <div className="lib-grid mb-3">
-                {EFFECT_PRESETS.filter((p) => p.group === "gaming").map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`lib-card ${activeFxId === p.id ? "active" : ""}`}
-                    title={p.label}
-                    onClick={() => applyEffect(p.id)}
-                  >
-                    <div className="lib-card-thumb">
-                      <LookThumb effectId={p.id} fallback={<SceneThumb effectId={p.id} />} />
+              {(["gaming", "essentials"] as const).map((group) => {
+                const items = EFFECT_PRESETS.filter(
+                  (p) => p.group === group && p.id !== "none" && matchesSearch(query, p.label, p.group),
+                );
+                if (!items.length) return null;
+                return (
+                  <div key={group} className="mb-3">
+                    <div className="mb-2 text-[11px] font-medium">
+                      {group === "gaming" ? "Gaming" : "Essentials"}
                     </div>
-                    <div className="lib-card-title">{p.label}</div>
-                  </button>
-                ))}
-              </div>
-              <div className="mb-2 text-[11px] font-medium">Essentials</div>
-              <div className="lib-grid">
-                {EFFECT_PRESETS.filter(
-                  (p) => p.group === "essentials" && p.id !== "none",
-                ).map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`lib-card ${activeFxId === p.id ? "active" : ""}`}
-                    title={p.label}
-                    onClick={() => applyEffect(p.id)}
-                  >
-                    <div className="lib-card-thumb">
-                      <LookThumb effectId={p.id} fallback={<SceneThumb effectId={p.id} />} />
-                    </div>
-                    <div className="lib-card-title">{p.label}</div>
-                  </button>
-                ))}
-              </div>
+                    <div className="lib-grid">{items.map((p) => lookCard(p))}</div>
+                  </div>
+                );
+              })}
+              {!EFFECT_PRESETS.some((p) => p.id !== "none" && matchesSearch(query, p.label, p.group)) && (
+                <p className="lib-empty">No filters match “{query}”.</p>
+              )}
             </div>
           </div>
         )}

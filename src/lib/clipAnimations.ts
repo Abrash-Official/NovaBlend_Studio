@@ -28,6 +28,14 @@ export interface ClipAnim {
   id: string;
   /** In / Out: length in seconds. Combo: seconds per loop. */
   duration: number;
+  /** Strength 0…2 (1 = as designed): scales how far the motion goes. */
+  intensity?: number;
+}
+
+export const ANIM_INTENSITY_RANGE = { min: 0.1, max: 2 } as const;
+function animK(a: ClipAnim | null | undefined) {
+  const k = a?.intensity ?? 1;
+  return Number.isFinite(k) ? Math.max(ANIM_INTENSITY_RANGE.min, Math.min(ANIM_INTENSITY_RANGE.max, k)) : 1;
 }
 
 type Prop = "x" | "y" | "s" | "sx" | "sy" | "r" | "a" | "b";
@@ -351,8 +359,17 @@ export interface AnimState {
 
 export const ANIM_IDENTITY: AnimState = { x: 0, y: 0, sx: 1, sy: 1, r: 0, a: 1, b: 1 };
 
-function applyFormula(st: AnimState, f: Formula, p: number) {
-  const v = (k: Prop, d: number) => (f[k] ? compiled(f[k]!).fn(p) : d);
+/** Scale a property's deviation from identity by `k` (intensity). */
+function kScale(prop: Prop, v: number, k: number) {
+  if (k === 1) return v;
+  if (prop === "x" || prop === "y" || prop === "r") return v * k;
+  if (prop === "a") return 1 - (1 - v) * k;
+  return 1 + (v - 1) * k; // s, sx, sy, b
+}
+
+function applyFormula(st: AnimState, f: Formula, p: number, k = 1) {
+  const v = (prop: Prop, d: number) =>
+    f[prop] ? kScale(prop, compiled(f[prop]!).fn(p), k) : d;
   st.x += v("x", 0);
   st.y += v("y", 0);
   const s = v("s", 1);
@@ -388,20 +405,22 @@ export function clipAnimAt(fx: AnimFx, t: number, clipDur: number): AnimState | 
   if (!hasClipAnim(fx)) return null;
   const { L, dIn, dOut, combo } = animWindows(fx, clipDur);
   const st = { ...ANIM_IDENTITY };
-  if (dIn > 0 && t < dIn) applyFormula(st, animPreset(fx.animIn!.id)!.f, Math.max(0, t / dIn));
-  if (dOut > 0 && t > L - dOut) applyFormula(st, animPreset(fx.animOut!.id)!.f, Math.max(0, (L - t) / dOut));
+  if (dIn > 0 && t < dIn)
+    applyFormula(st, animPreset(fx.animIn!.id)!.f, Math.max(0, t / dIn), animK(fx.animIn));
+  if (dOut > 0 && t > L - dOut)
+    applyFormula(st, animPreset(fx.animOut!.id)!.f, Math.max(0, (L - t) / dOut), animK(fx.animOut));
   if (combo) {
     const P = Math.max(0.1, combo.duration);
     const ph = (((t % P) + P) % P) / P;
-    applyFormula(st, animPreset(combo.id)!.f, ph);
+    applyFormula(st, animPreset(combo.id)!.f, ph, animK(combo));
   }
   return st;
 }
 
 /** Preview a single preset at progress p (0…1) — used by the library cards. */
-export function presetStateAt(preset: AnimPreset, p: number): AnimState {
+export function presetStateAt(preset: AnimPreset, p: number, intensity = 1): AnimState {
   const st = { ...ANIM_IDENTITY };
-  applyFormula(st, preset.f, preset.kind === "out" ? 1 - p : p);
+  applyFormula(st, preset.f, preset.kind === "out" ? 1 - p : p, intensity);
   return st;
 }
 
@@ -428,11 +447,11 @@ export interface AnimExport {
 export function clipAnimExport(fx: AnimFx, clipDur: number): AnimExport | null {
   if (!hasClipAnim(fx)) return null;
   const { L, dIn, dOut, combo } = animWindows(fx, clipDur);
-  const parts: { f: Formula; p: string; gate: string }[] = [];
+  const parts: { f: Formula; p: string; gate: string; k: number }[] = [];
   const ranges: [number, number][] = [];
   const n = (v: number) => v.toFixed(4);
   if (dIn > 0) {
-    parts.push({ f: animPreset(fx.animIn!.id)!.f, p: `clip(T/${n(dIn)},0,1)`, gate: `lt(T,${n(dIn)})` });
+    parts.push({ f: animPreset(fx.animIn!.id)!.f, p: `clip(T/${n(dIn)},0,1)`, gate: `lt(T,${n(dIn)})`, k: animK(fx.animIn) });
     ranges.push([0, dIn]);
   }
   if (dOut > 0) {
@@ -440,12 +459,13 @@ export function clipAnimExport(fx: AnimFx, clipDur: number): AnimExport | null {
       f: animPreset(fx.animOut!.id)!.f,
       p: `clip((${n(L)}-T)/${n(dOut)},0,1)`,
       gate: `gt(T,${n(L - dOut)})`,
+      k: animK(fx.animOut),
     });
     ranges.push([L - dOut, L]);
   }
   if (combo) {
     const P = Math.max(0.1, combo.duration);
-    parts.push({ f: animPreset(combo.id)!.f, p: `mod(T,${n(P)})/${n(P)}`, gate: "1" });
+    parts.push({ f: animPreset(combo.id)!.f, p: `mod(T,${n(P)})/${n(P)}`, gate: "1", k: animK(combo) });
     ranges.splice(0, ranges.length, [0, L]);
   }
   const out: AnimExport = { ranges };
@@ -455,6 +475,13 @@ export function clipAnimExport(fx: AnimFx, clipDur: number): AnimExport | null {
       const src = part.f[prop];
       if (!src) continue;
       let e = print(compiled(src).ast, part.p);
+      // Same intensity scaling as kScale() in the preview.
+      if (part.k !== 1) {
+        const k = part.k.toFixed(4);
+        if (prop === "x" || prop === "y" || prop === "r") e = `(${e})*${k}`;
+        else if (prop === "a") e = `(1-(1-(${e}))*${k})`;
+        else e = `(1+((${e})-1)*${k})`;
+      }
       if (clampAlpha) e = `clip(${e},0,1)`;
       // Outside its window a part contributes identity (same as the preview).
       terms.push(part.gate === "1" ? e : `if(${part.gate},${e},${identity})`);

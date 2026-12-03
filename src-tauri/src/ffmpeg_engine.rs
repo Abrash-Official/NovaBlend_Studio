@@ -108,6 +108,10 @@ pub struct ClipEffects {
     /// expressions in clip-local seconds `T`.
     #[serde(default)]
     pub anim: Option<ClipAnimExport>,
+    /// Filter/effect look as an FFmpeg chain built by the frontend from the
+    /// same operations the preview renders (keeps export == preview).
+    #[serde(default)]
+    pub look_chain: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -297,6 +301,7 @@ impl Default for ClipEffects {
             grade_mask_expr: None,
             grade_segments: Vec::new(),
             anim: None,
+            look_chain: None,
         }
     }
 }
@@ -875,6 +880,60 @@ fn effect_filters(fx: &ClipEffects, clip_duration: f64) -> Vec<String> {
     let mid_t = clip_duration * 0.5;
     let opacity = lerp_keyframes(&fx.opacity_keyframes, mid_t, fx.opacity).clamp(0.0, 1.0);
 
+    // Look from the frontend (same math as the preview). Sharpening is the one
+    // part CSS cannot show, so real unsharp is still added below.
+    let look_chain = fx
+        .look_chain
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty() && look_chain_ok(c));
+    if let Some(chain) = look_chain {
+        filters.push(chain.to_string());
+        if fx.sharpness > 0.02 {
+            let amt = fx.sharpness.clamp(0.0, 2.0);
+            filters.push(format!("unsharp=5:5:{amt}:5:5:0.0"));
+        }
+    } else {
+        legacy_look_filters(fx, &mut filters);
+    }
+
+    effect_filters_tail(fx, filters, opacity, clip_duration)
+}
+
+/// Only the filter names/characters the frontend look chain ever produces.
+fn look_chain_ok(chain: &str) -> bool {
+    if !chain
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "=:.,_'()*+-/ ".contains(c))
+    {
+        return false;
+    }
+    // Split on commas outside '...' and check each filter name.
+    let mut quoted = false;
+    let mut part = String::new();
+    let mut heads = Vec::new();
+    for c in chain.chars() {
+        match c {
+            '\'' => {
+                quoted = !quoted;
+                part.push(c);
+            }
+            ',' if !quoted => heads.push(std::mem::take(&mut part)),
+            _ => part.push(c),
+        }
+    }
+    heads.push(part);
+    !quoted
+        && heads.iter().all(|p| {
+            matches!(
+                p.split('=').next().unwrap_or(""),
+                "lutrgb" | "colorchannelmixer" | "gblur" | "vignette"
+            )
+        })
+}
+
+/// Looks for projects exported without a frontend look chain (older payloads).
+fn legacy_look_filters(fx: &ClipEffects, filters: &mut Vec<String>) {
     // Color adjustments
     let eq = format!(
         "eq=brightness={}:contrast={}:saturation={}",
@@ -950,7 +1009,14 @@ fn effect_filters(fx: &ClipEffects, clip_duration: f64) -> Vec<String> {
     if fx.soft_blur > 0.05 {
         filters.push(format!("gblur=sigma={}", fx.soft_blur.clamp(0.05, 12.0)));
     }
+}
 
+fn effect_filters_tail(
+    fx: &ClipEffects,
+    mut filters: Vec<String>,
+    opacity: f64,
+    clip_duration: f64,
+) -> Vec<String> {
     if fx.fade_in > 0.02 {
         filters.push(format!("fade=t=in:st=0:d={}", fx.fade_in));
     }

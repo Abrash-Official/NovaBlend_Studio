@@ -1,5 +1,6 @@
 import type { ClipAnim } from "../lib/clipAnimations";
 import type { ColorGrade } from "../lib/colorGrade";
+import { lookCss, lookOps } from "../lib/lookFilter";
 
 export type TrackKind = "video" | "audio" | "text" | "fx";
 
@@ -100,6 +101,8 @@ export interface ClipEffects {
   /** Adjust tab: colour grade (LUT / HSL / curves / wheels / mask). Optional so
    *  older projects and FX-layer merges keep working unchanged. */
   grade?: ColorGrade;
+  /** Filter/effect strength 0…1.5 (1 = look as designed). */
+  lookIntensity?: number;
   /** Animation tab: In / Out / Combo presets (see lib/clipAnimations). */
   animIn?: ClipAnim | null;
   animOut?: ClipAnim | null;
@@ -621,53 +624,23 @@ export const STICKER_PRESETS = [
   "💯", "⚡", "🎯", "🚀", "👑", "😈", "🙌", "👏", "🎶", "📌",
 ] as const;
 
-/** CSS filter string for preview (export uses FFmpeg equivalents). */
+/** CSS filter string for preview + library cards (export: lookFfmpegChain). */
 export function cssFilterForEffect(effect: string, fx: ClipEffects): string {
-  const sharpBoost = 1 + Math.max(0, fx.sharpness || 0) * 0.12;
-  const tempDeg = (fx.temperature || 0) * 28;
-  const tintDeg = (fx.tint || 0) * 18;
-  const hue = tempDeg + tintDeg;
+  return lookCss(lookOps(effect, fx));
+}
 
-  let look = `brightness(${1 + fx.brightness}) contrast(${fx.contrast * sharpBoost}) saturate(${fx.saturation})`;
-  if (Math.abs(hue) > 0.5) look += ` hue-rotate(${hue.toFixed(1)}deg)`;
-  if ((fx.softBlur || 0) > 0.05) look += ` blur(${Math.min(12, fx.softBlur).toFixed(1)}px)`;
-
-  switch (effect) {
-    case "grayscale":
-      look += " grayscale(1)";
-      break;
-    case "sepia":
-      look += " sepia(0.75)";
-      break;
-    case "vignette":
-      break;
-    case "sharpen":
-      look += ` contrast(${(1 + (fx.sharpness || 0) * 0.08).toFixed(3)})`;
-      break;
-    case "teal_orange":
-      look += " sepia(0.12)";
-      break;
-    case "cyberpunk":
-      look += " hue-rotate(12deg)";
-      break;
-    case "noir":
-      look += " grayscale(1)";
-      break;
-    case "warm_glow":
-      look += " sepia(0.22)";
-      break;
-    case "cold_blue":
-      break;
-    case "vhs":
-      look += " contrast(1.05) hue-rotate(4deg)";
-      break;
-    case "bloom":
-      look += " brightness(1.04) blur(0.25px)";
-      break;
-    case "high_sat":
-      break;
-    default:
-      break;
-  }
-  return look;
+/** Look slider values at strength k (0 = neutral, 1 = look default). */
+export function lookTuneAt(effectId: string, k: number): EffectTune {
+  const n = EFFECT_TUNE_DEFAULTS.none;
+  const d = EFFECT_TUNE_DEFAULTS[effectId] || n;
+  const mix = (key: keyof EffectTune) => +(n[key] + (d[key] - n[key]) * k).toFixed(3);
+  return {
+    brightness: mix("brightness"),
+    contrast: mix("contrast"),
+    saturation: mix("saturation"),
+    sharpness: Math.max(0, mix("sharpness")),
+    temperature: mix("temperature"),
+    tint: mix("tint"),
+    vignetteAmount: Math.max(0, Math.min(1, mix("vignetteAmount"))),
+  };
 }

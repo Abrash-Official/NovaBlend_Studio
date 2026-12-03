@@ -17,6 +17,7 @@ import {
   VOICE_EFFECTS,
 } from "../types/editor";
 import { useEditorStore } from "../store/editorStore";
+import { animPreset, animWindows } from "../lib/clipAnimations";
 import { snapClipStart, snapPlayhead } from "../lib/snap";
 import {
   getLivePlayhead,
@@ -455,6 +456,45 @@ export function Timeline() {
         effects: { ...cur.effects, [field]: Math.round(v * 100) / 100 },
       });
       setStatus(`${edge === "in" ? "Fade in" : "Fade out"} ${v.toFixed(2)}s`);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
+  /** Drag the inner edge of an In/Out animation bar to change its length. */
+  function beginAnimDrag(
+    e: React.MouseEvent,
+    clipId: string,
+    key: "animIn" | "animOut",
+    locked: boolean | undefined,
+  ) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (locked) return setStatus("Track is locked");
+    const st = useEditorStore.getState();
+    const c0 = st.clips.find((x) => x.id === clipId);
+    const a0 = c0?.effects[key];
+    if (!c0 || !a0) return;
+    st.pushHistory();
+    st.selectClip(clipId);
+    const startX = e.clientX;
+    const other = key === "animIn" ? c0.effects.animOut : c0.effects.animIn;
+    const maxVal = Math.max(0.1, Math.min(5, c0.duration - (other?.id ? other.duration : 0)));
+    const z = Math.max(1, st.zoom);
+    const onMove = (ev: MouseEvent) => {
+      const dx = (ev.clientX - startX) / z;
+      const v = Math.min(maxVal, Math.max(0.1, a0.duration + (key === "animIn" ? dx : -dx)));
+      const cur = useEditorStore.getState().clips.find((x) => x.id === clipId);
+      if (!cur?.effects[key]) return;
+      useEditorStore.getState().updateClip(clipId, {
+        effects: { ...cur.effects, [key]: { ...cur.effects[key]!, duration: Math.round(v * 100) / 100 } },
+      });
+      setStatus(`${key === "animIn" ? "In" : "Out"} animation ${v.toFixed(2)}s`);
     };
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
@@ -1221,6 +1261,7 @@ export function Timeline() {
                   return (
                     <div
                       key={clip.id}
+                      data-clip-id={clip.id}
                       className="absolute select-none"
                       style={{
                         left,
@@ -1423,6 +1464,57 @@ export function Timeline() {
                               </svg>
                             </div>
                           )}
+
+                          {clip.trackKind === "video" &&
+                            (() => {
+                              const { dIn, dOut, combo } = animWindows(clip.effects, clip.duration);
+                              const inP = animPreset(clip.effects.animIn?.id);
+                              const outP = animPreset(clip.effects.animOut?.id);
+                              const comboP = combo ? animPreset(combo.id) : undefined;
+                              const remove = (ev: React.MouseEvent, k: "animIn" | "animOut" | "animCombo", label: string) =>
+                                removeClipFx(ev, clip.id, { [k]: null }, `${label} animation removed`, track.locked);
+                              return (
+                                <>
+                                  {inP && dIn > 0 && (
+                                    <div
+                                      className="tl-anim tl-anim-in"
+                                      style={{ width: Math.max(10, Math.min(innerW, dIn * zoom)) }}
+                                      title={`In: ${inP.label} · ${dIn.toFixed(2)}s — drag the edge to change length · right-click to remove`}
+                                      onContextMenu={(ev) => remove(ev, "animIn", "In")}
+                                    >
+                                      <span className="tl-anim-label">↗ {inP.label}</span>
+                                      <div
+                                        className="tl-anim-grip"
+                                        onMouseDown={(ev) => beginAnimDrag(ev, clip.id, "animIn", track.locked)}
+                                      />
+                                    </div>
+                                  )}
+                                  {outP && dOut > 0 && (
+                                    <div
+                                      className="tl-anim tl-anim-out"
+                                      style={{ width: Math.max(10, Math.min(innerW, dOut * zoom)) }}
+                                      title={`Out: ${outP.label} · ${dOut.toFixed(2)}s — drag the edge to change length · right-click to remove`}
+                                      onContextMenu={(ev) => remove(ev, "animOut", "Out")}
+                                    >
+                                      <div
+                                        className="tl-anim-grip"
+                                        onMouseDown={(ev) => beginAnimDrag(ev, clip.id, "animOut", track.locked)}
+                                      />
+                                      <span className="tl-anim-label">{outP.label} ↘</span>
+                                    </div>
+                                  )}
+                                  {comboP && (
+                                    <div
+                                      className="tl-anim tl-anim-combo"
+                                      title={`Combo: ${comboP.label} · loop ${combo!.duration.toFixed(1)}s · right-click to remove`}
+                                      onContextMenu={(ev) => remove(ev, "animCombo", "Combo")}
+                                    >
+                                      <span className="tl-anim-label">⟲ {comboP.label}</span>
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })()}
 
                           {voiceLabel && innerW > 46 && (
                             <span

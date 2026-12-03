@@ -405,7 +405,8 @@ interface EditorState {
   removeMedia: (id: string) => void;
   addClipFromMedia: (mediaId: string, trackIndex?: number) => void;
   addTextClip: (textPatch?: Partial<TextStyle>) => void;
-  addFxClip: (effectId: string) => void;
+  /** Add a filter/effect block on the FX track. Without `at`: at the playhead (or replace the selected FX block). */
+  addFxClip: (effectId: string, at?: { start: number; duration?: number }) => void;
   addMaskClip: (shape: "box" | "circle" | "rounded" | "square") => void;
   /** Adds an adjustment-layer clip on the FX track and returns its id ("" on failure). */
   addAdjustmentClip: (opts: {
@@ -1033,7 +1034,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }));
   },
 
-  addFxClip: (effectId) => {
+  addFxClip: (effectId, at) => {
     const s = get();
     const track = ensureFxTrack(get, set);
     if (!track) {
@@ -1048,32 +1049,21 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       set({ status: "Pick a filter or effect to add on F1" });
       return;
     }
-    const selected = s.clips.find((c) => c.id === s.selectedClipId);
-    const videoAtPlayhead = s.clips.find(
-      (c) =>
-        c.trackKind === "video" &&
-        s.playhead >= c.start &&
-        s.playhead < c.start + c.duration,
-    );
-    const anchor =
-      selected?.trackKind === "video"
-        ? selected
-        : selected?.trackKind === "fx"
-          ? selected
-          : videoAtPlayhead;
-
-    const start =
-      selected?.trackKind === "fx"
+    // Dropped from the library at a time → always a new block there.
+    const selected = at
+      ? undefined
+      : s.clips.find((c) => c.id === s.selectedClipId);
+    const DEFAULT_FX_SECONDS = 5;
+    const start = at
+      ? Math.max(0, at.start)
+      : selected?.trackKind === "fx"
         ? selected.start
-        : anchor && anchor.trackKind === "video"
-          ? anchor.start
-          : Math.max(0, s.playhead);
-    const duration =
-      selected?.trackKind === "fx"
+        : Math.max(0, s.playhead);
+    const duration = at?.duration
+      ? Math.max(0.2, at.duration)
+      : selected?.trackKind === "fx"
         ? selected.duration
-        : anchor && anchor.trackKind === "video"
-          ? Math.max(0.5, anchor.duration)
-          : 3;
+        : DEFAULT_FX_SECONDS;
 
     const label =
       EFFECT_PRESETS.find((p) => p.id === effectId)?.label || effectId;
@@ -1111,11 +1101,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       outPoint: duration,
       effects: effectsForLook(effectId),
     };
+    get().pushHistory();
     set((st) => ({
       clips: [...st.clips, clip],
       selectedClipId: clip.id,
       dirty: true,
-      status: `Added ${label} on F1 — tweak brightness/contrast in Properties`,
+      status: `Added ${label} at ${start.toFixed(1)}s for ${duration.toFixed(1)}s — drag or stretch the block on F1, tune it in Properties`,
     }));
   },
 

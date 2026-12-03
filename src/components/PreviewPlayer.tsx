@@ -12,6 +12,7 @@ import {
 } from "../types/editor";
 import { resolveMediaUrl } from "../lib/mediaUrl";
 import { animCssTransform, clipAnimAt } from "../lib/clipAnimations";
+import { vignetteAngles, vignetteGradient } from "../lib/lookFilter";
 import { getLivePlayhead, setLivePlayhead } from "../lib/playheadClock";
 import { IconPause, IconPlay, IconReset } from "./Icons";
 import { CropOverlay, VideoBound } from "./CropOverlay";
@@ -467,6 +468,9 @@ export function PreviewPlayer() {
     const srcPathRef = new Map<string, string>();
     // Adjust-tab colour grading: one WebGL canvas per graded clip (LRU).
     const gradeRenderers = new Map<string, GradeRenderer>();
+    // Vignette overlays (same cos^4 falloff as FFmpeg's vignette on export).
+    const vignetteEls = new Map<string, HTMLDivElement>();
+    const vignetteCss = new Map<string, string | null>();
     let gradeGlFailed = false;
     const MAX_GRADE_RENDERERS = 6;
 
@@ -586,6 +590,7 @@ export function PreviewPlayer() {
 
       const activeIds = new Set(active.map((c) => c.id));
       const blurKeep = new Set<string>();
+      const vignetteKeep = new Set<string>();
       const drawn: DrawnRect[] = [];
       const bottomVideoIndex = active.length
         ? Math.max(...active.map((c) => c.trackIndex))
@@ -864,6 +869,50 @@ export function PreviewPlayer() {
             const r = gradeRenderers.get(clip.id);
             if (r) r.canvas.style.display = "none";
           }
+
+          const angles = vignetteAngles(lookId, lookFx);
+          if (angles.length) {
+            const key = angles.map((a) => a.toFixed(4)).join("|");
+            let grad = vignetteCss.get(key);
+            if (grad === undefined) {
+              grad = vignetteGradient(angles);
+              vignetteCss.set(key, grad);
+            }
+            const layer = videoLayerRef.current;
+            if (grad && layer) {
+              let el = vignetteEls.get(clip.id);
+              if (!el) {
+                el = document.createElement("div");
+                el.dataset.vignetteFor = clip.id;
+                el.style.cssText =
+                  "position:absolute;transform-origin:center center;pointer-events:none;";
+                vignetteEls.set(clip.id, el);
+              }
+              // Must sit above the clip's video / grade canvas (same z-index,
+              // later in the DOM).
+              const under = graded ? gradeRenderers.get(clip.id)!.canvas : video;
+              if (
+                el.parentElement !== layer ||
+                el.compareDocumentPosition(under) & Node.DOCUMENT_POSITION_FOLLOWING
+              ) {
+                layer.appendChild(el);
+              }
+              const vs = video.style;
+              const shown = graded ? gradeRenderers.get(clip.id)!.canvas.style : vs;
+              const es = el.style;
+              es.zIndex = vs.zIndex;
+              es.left = vs.left;
+              es.top = vs.top;
+              es.width = vs.width;
+              es.height = vs.height;
+              es.transform = vs.transform;
+              es.clipPath = vs.clipPath;
+              es.opacity = shown.opacity;
+              if (es.backgroundImage !== grad) es.backgroundImage = grad;
+              es.display = "block";
+              vignetteKeep.add(clip.id);
+            }
+          }
         } else if (canvas && video.readyState >= 2) {
           video.style.display = "none";
           const gr = gradeRenderers.get(clip.id);
@@ -904,6 +953,10 @@ export function PreviewPlayer() {
           nw: bw / W,
           nh: bh / H,
         });
+      }
+
+      for (const [id, el] of vignetteEls) {
+        if (!vignetteKeep.has(id)) el.style.display = "none";
       }
 
       // Hide blur layers that aren't needed this frame

@@ -5,6 +5,7 @@ import {
   EFFECT_PRESETS,
   EFFECT_TUNE_DEFAULTS,
   effectsForLook,
+  lookTuneAt,
   isFxClip,
   isTextClip,
   TEXT_FONTS,
@@ -588,6 +589,24 @@ export function PropertiesPanel() {
           <div className="rounded border border-[var(--line)] bg-[var(--bg-2)] p-2 text-[10px] text-[var(--muted)]">
             Look baseline · B {tune.brightness.toFixed(2)} · C {tune.contrast.toFixed(2)} · S{" "}
             {tune.saturation.toFixed(2)} · Sharp {tune.sharpness.toFixed(2)}
+          </div>
+
+          <SliderRow
+            label="Intensity"
+            min={0}
+            max={150}
+            step={1}
+            suffix="%"
+            defaultValue={100}
+            value={Math.round((fx.lookIntensity ?? 1) * 100)}
+            onChange={(v) => {
+              const k = v / 100;
+              // Scales the whole look: its signature part and its slider values.
+              updateSelectedEffects({ ...lookTuneAt(fx.effect, k), lookIntensity: k });
+            }}
+          />
+          <div className="text-[10px] text-[var(--muted)]">
+            0% = no change · 100% = the look as designed · up to 150% for a stronger look.
           </div>
 
           <div className="field-label">Filter Adjustment</div>

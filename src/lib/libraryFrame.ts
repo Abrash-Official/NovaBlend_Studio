@@ -16,6 +16,8 @@ import { resolveMediaUrl } from "./mediaUrl";
 export interface LibraryFrame {
   url: string;
   clipId: string;
+  /** Frame aspect ratio (width / height). */
+  aspect: number;
   /** Short description, e.g. "WICY1989.MP4 · 12:04" */
   label: string;
 }
@@ -91,7 +93,7 @@ export async function pickRandomFrame(): Promise<boolean> {
       const url = await resolveMediaUrl(path);
       const shot = isStillClip(clip) ? await grabImage(url) : await grabVideo(url, clip);
       if (!shot) continue;
-      const next = { url: shot.url, clipId: clip.id, label: `${clip.name} · ${fmt(shot.t)}` };
+      const next = { url: shot.url, clipId: clip.id, aspect: shot.aspect, label: `${clip.name} · ${fmt(shot.t)}` };
       if (shot.dark && attempt < 2) {
         frame = frame ?? next;
         continue;
@@ -127,13 +129,15 @@ function isDark(url: string): Promise<boolean> {
   });
 }
 
-function grabImage(url: string): Promise<{ url: string; t: number; dark: boolean } | null> {
+type Shot = { url: string; t: number; dark: boolean; aspect: number };
+
+function grabImage(url: string): Promise<Shot | null> {
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
       const shot = snapshot(img, img.naturalWidth, img.naturalHeight);
-      resolve(shot ? { url: shot, t: 0, dark: false } : null);
+      resolve(shot ? { url: shot, t: 0, dark: false, aspect: img.naturalWidth / Math.max(1, img.naturalHeight) } : null);
     };
     img.onerror = () => resolve(null);
     img.src = url;
@@ -143,7 +147,7 @@ function grabImage(url: string): Promise<{ url: string; t: number; dark: boolean
 function grabVideo(
   url: string,
   clip: TimelineClip,
-): Promise<{ url: string; t: number; dark: boolean } | null> {
+): Promise<Shot | null> {
   return new Promise((resolve) => {
     const v = document.createElement("video");
     v.muted = true;
@@ -157,6 +161,7 @@ function grabVideo(
       done = true;
       window.clearTimeout(timer);
       const shot = ok ? snapshot(v, v.videoWidth, v.videoHeight) : null;
+      const aspect = v.videoWidth / Math.max(1, v.videoHeight);
       // Release the decoder right away.
       try {
         v.removeAttribute("src");
@@ -165,7 +170,7 @@ function grabVideo(
         /* ignore */
       }
       if (!shot) return resolve(null);
-      resolve({ url: shot, t: target, dark: await isDark(shot) });
+      resolve({ url: shot, t: target, dark: await isDark(shot), aspect });
     };
     const timer = window.setTimeout(() => finish(false), 8000);
     v.onloadedmetadata = () => {
@@ -214,6 +219,7 @@ export function grabCurrentPreviewFrame(): boolean {
   if (!shot) return false;
   setFrame({
     url: shot,
+    aspect: best.el.videoWidth / Math.max(1, best.el.videoHeight),
     clipId: best.clip.id,
     label: `${best.clip.name} · ${fmt(playhead - best.clip.start + best.clip.inPoint)}`,
   });
