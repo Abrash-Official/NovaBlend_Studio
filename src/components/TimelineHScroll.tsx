@@ -27,31 +27,47 @@ export function TimelineHScroll({
     const thumb = thumbRef.current;
     if (!el || !track || !thumb) return;
 
-    const layout = () => {
-      const max = el.scrollWidth - el.clientWidth;
-      const trackW = track.clientWidth;
+    // Sizes only change on resize (cached from ResizeObserver, which runs after
+    // layout); scrolling just moves the thumb, once per frame.
+    let max = 0;
+    let trackW = 0;
+    let thumbW = 0;
+    let raf = 0;
+    const place = () => {
+      raf = 0;
+      if (max <= 1) return;
+      const x = (Math.min(max, el.scrollLeft) / max) * (trackW - thumbW);
+      thumb.style.transform = `translate3d(${x}px,0,0)`;
+    };
+    const measure = () => {
+      max = el.scrollWidth - el.clientWidth;
+      trackW = track.clientWidth;
       if (max <= 1 || trackW <= 0) {
         track.dataset.idle = "1";
+        thumbW = trackW;
         thumb.style.width = `${trackW}px`;
         thumb.style.transform = "translate3d(0,0,0)";
         return;
       }
       delete track.dataset.idle;
-      const w = Math.max(MIN_THUMB, Math.min(trackW, (el.clientWidth / el.scrollWidth) * trackW));
-      const x = (el.scrollLeft / max) * (trackW - w);
-      thumb.style.width = `${w}px`;
-      thumb.style.transform = `translate3d(${x}px,0,0)`;
+      thumbW = Math.max(MIN_THUMB, Math.min(trackW, (el.clientWidth / el.scrollWidth) * trackW));
+      thumb.style.width = `${thumbW}px`;
+      place();
+    };
+    const onScroll = () => {
+      if (!raf) raf = requestAnimationFrame(place);
     };
 
-    el.addEventListener("scroll", layout, { passive: true });
-    const ro = new ResizeObserver(layout);
+    el.addEventListener("scroll", onScroll, { passive: true });
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
     ro.observe(track);
     // Content width changes with zoom / clip edits; watch the inner box too.
     if (el.firstElementChild) ro.observe(el.firstElementChild);
-    layout();
+    measure();
     return () => {
-      el.removeEventListener("scroll", layout);
+      cancelAnimationFrame(raf);
+      el.removeEventListener("scroll", onScroll);
       ro.disconnect();
     };
   }, [scrollRef]);

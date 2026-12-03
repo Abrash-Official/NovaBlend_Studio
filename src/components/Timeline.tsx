@@ -1,4 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { detentLeft, snapToDefault } from "../lib/sliderSnap";
 import { TimelineHScroll } from "./TimelineHScroll";
 import { isAdjustClip } from "../lib/adjustLayers";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -95,6 +96,8 @@ type CtxMenu = {
 const LANE_GAP = 3;
 const LANE_PAD = 5;
 const TRACK_HEADER_W = 100;
+/** Store default zoom (px per second); the zoom slider snaps here. */
+const DEFAULT_ZOOM = 64;
 /** Length of the HEVC edit "head" proxy (see start_background_proxy in Rust). */
 const HEAD_PROXY_SECONDS = 60;
 
@@ -286,16 +289,38 @@ export function Timeline() {
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
 
-  // Debounce store zoom — slider stays instant, filmstrip/layout catch up
+  // Live zoom: apply the slider value once per frame while dragging (it used
+  // to wait until the mouse stopped). The playhead (or the view centre when
+  // the playhead is off screen) stays put on screen while zooming.
+  const zoomAnchorRef = useRef<{ t: number; x: number } | null>(null);
+  const zoomDragRef = useRef(false);
   useEffect(() => {
     setZoomUi(zoom);
   }, [zoom]);
   useEffect(() => {
-    const id = window.setTimeout(() => {
-      if (zoomUi !== useEditorStore.getState().zoom) setZoom(zoomUi);
-    }, 80);
-    return () => clearTimeout(id);
+    if (zoomUi === useEditorStore.getState().zoom) return;
+    const id = requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      const z0 = Math.max(1, useEditorStore.getState().zoom);
+      if (el) {
+        const contentW = Math.max(1, el.clientWidth - TRACK_HEADER_W);
+        const ph = getLivePlayhead();
+        const phX = ph * z0 - el.scrollLeft;
+        const onScreen = phX >= 0 && phX <= contentW;
+        const x = onScreen ? phX : contentW / 2;
+        zoomAnchorRef.current = { t: onScreen ? ph : (el.scrollLeft + x) / z0, x };
+      }
+      setZoom(zoomUi);
+    });
+    return () => cancelAnimationFrame(id);
   }, [zoomUi, setZoom]);
+  useLayoutEffect(() => {
+    const a = zoomAnchorRef.current;
+    const el = scrollRef.current;
+    zoomAnchorRef.current = null;
+    if (!a || !el) return;
+    el.scrollLeft = Math.max(0, a.t * zoom - a.x);
+  }, [zoom]);
 
   // New zoom level: filmstrip jobs queued for the old one are now stale.
   useEffect(() => {
@@ -313,15 +338,14 @@ export function Timeline() {
     () => Math.max(800, duration * zoom),
     [duration, zoom],
   );
-  const ticks = useMemo(() => rulerTicks(duration, zoom), [duration, zoom]);
-  // Long media makes thousands of ticks; only the ones on screen are rendered
-  // (rebuilding all of them on every scroll event dropped scrolling to ~8 fps).
+  // Long media makes thousands of ticks; only the ones on screen are built and
+  // rendered (rebuilding all of them on every scroll / zoom step dropped the
+  // timeline to ~8 fps).
   const visibleTicks = useMemo(() => {
     const margin = Math.max(400, viewportWidth);
-    const t0 = (scrollLeft - margin) / Math.max(1, zoom);
-    const t1 = (scrollLeft + viewportWidth + margin) / Math.max(1, zoom);
-    return ticks.filter((k) => k.t >= t0 && k.t <= t1);
-  }, [ticks, scrollLeft, viewportWidth, zoom]);
+    const z = Math.max(1, zoom);
+    return rulerTicks(duration, zoom, (scrollLeft - margin) / z, (scrollLeft + viewportWidth + margin) / z);
+  }, [duration, scrollLeft, viewportWidth, zoom]);
   const playheadElRef = useRef<HTMLDivElement>(null);
 
   // Smooth playhead via DOM only — never rewritten by React style each render
@@ -971,14 +995,31 @@ export function Timeline() {
           </label>
           <label className="ml-2 flex items-center gap-2 text-xs text-[var(--muted)]">
             Zoom
-            <input
-              className="slider w-28"
-              type="range"
-              min={24}
-              max={160}
-              value={zoomUi}
-              onChange={(e) => setZoomUi(Number(e.target.value))}
-            />
+            <span
+              className={`relative inline-flex items-center${zoomUi === DEFAULT_ZOOM ? " slider-snapped" : ""}`}
+            >
+              <span
+                className={`slider-detent${zoomUi === DEFAULT_ZOOM ? " on" : ""}`}
+                style={{ left: detentLeft(DEFAULT_ZOOM, 24, 160, 14) }}
+                aria-hidden
+              />
+              <input
+                className="slider w-28"
+                type="range"
+                min={24}
+                max={160}
+                value={zoomUi}
+                title="Zoom (double-click to reset)"
+                onPointerDown={() => (zoomDragRef.current = true)}
+                onPointerUp={() => (zoomDragRef.current = false)}
+                onPointerCancel={() => (zoomDragRef.current = false)}
+                onDoubleClick={() => setZoomUi(DEFAULT_ZOOM)}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setZoomUi(zoomDragRef.current ? snapToDefault(v, DEFAULT_ZOOM, 24, 160) : v);
+                }}
+              />
+            </span>
           </label>
         </div>
       </div>

@@ -1,4 +1,5 @@
-import { CSSProperties, ReactNode, useEffect, useState } from "react";
+import { CSSProperties, ReactNode, useEffect, useRef, useState } from "react";
+import { defaultForLabel, detentLeft, snapToDefault } from "../../lib/sliderSnap";
 
 type Props = {
   label: string;
@@ -14,6 +15,8 @@ type Props = {
   onChange: (v: number) => void;
   /** CapCut-style keyframe diamond (or other trailing control) */
   endSlot?: ReactNode;
+  /** Neutral value the slider snaps to while dragging (default: by label) */
+  defaultValue?: number;
 };
 
 function clamp(n: number, min: number, max: number) {
@@ -32,7 +35,10 @@ export function NumberSlider({
   suffix,
   onChange,
   endSlot,
+  defaultValue,
 }: Props) {
+  const def = defaultValue ?? defaultForLabel(label, min, max);
+  const draggingRef = useRef(false);
   const shown = format ? format(value) : value.toFixed(step < 0.1 ? 2 : step < 1 ? 1 : 0);
   const [draft, setDraft] = useState(shown);
 
@@ -94,7 +100,14 @@ export function NumberSlider({
           {endSlot}
         </div>
       </div>
-      <div className="num-slider-track-wrap">
+      <div className={`num-slider-track-wrap${def !== undefined && value === def ? " slider-snapped" : ""}`}>
+        {def !== undefined && def > min && def < max && (
+          <span
+            className={`slider-detent${value === def ? " on" : ""}`}
+            style={{ left: detentLeft(def, min, max, 14) }}
+            aria-hidden
+          />
+        )}
         <input
           className="num-slider-range"
           type="range"
@@ -103,7 +116,14 @@ export function NumberSlider({
           step={step}
           value={value}
           style={{ "--fill": `${pct}%` } as CSSProperties}
-          onChange={(e) => onChange(Number(e.target.value))}
+          onPointerDown={() => (draggingRef.current = true)}
+          onPointerUp={() => (draggingRef.current = false)}
+          onPointerCancel={() => (draggingRef.current = false)}
+          onDoubleClick={() => def !== undefined && onChange(def)}
+          onChange={(e) => {
+            const raw = Number(e.target.value);
+            onChange(draggingRef.current ? snapToDefault(raw, def, min, max) : raw);
+          }}
         />
       </div>
     </div>

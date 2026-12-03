@@ -28,16 +28,20 @@ export function formatRulerLabel(sec: number): string {
 export function rulerTicks(
   duration: number,
   zoomPxPerSec: number,
+  /** Only build ticks inside [from, to] seconds (long timelines: on-screen only) */
+  from = 0,
+  to = Infinity,
 ): { t: number; major: boolean; label: string }[] {
   const major = rulerMajorStep(zoomPxPerSec);
   const minor = major >= 60 ? major / 2 : major >= 8 ? major / 2 : 0;
   const out: { t: number; major: boolean; label: string }[] = [];
-  const end = Math.max(0, duration);
-  for (let t = 0; t <= end + 0.001; t += major) {
+  const end = Math.min(Math.max(0, duration), to);
+  const first = Math.max(0, Math.floor(from / major)) * major;
+  for (let t = first; t <= end + 0.001; t += major) {
     out.push({ t, major: true, label: formatRulerLabel(t) });
   }
   if (minor > 0.5 && minor * zoomPxPerSec >= 10) {
-    for (let t = minor; t < end; t += major) {
+    for (let t = first + minor; t < end; t += major) {
       out.push({ t, major: false, label: "" });
     }
   }

@@ -1,4 +1,5 @@
-import { CSSProperties, useEffect, useState } from "react";
+import { CSSProperties, useEffect, useRef, useState } from "react";
+import { detentLeft, snapToDefault } from "../../lib/sliderSnap";
 import { ChevronDown, ChevronUp } from "lucide-react";
 
 type Props = {
@@ -34,6 +35,7 @@ export function GradeSlider({
   onBegin,
   onChange,
 }: Props) {
+  const draggingRef = useRef(false);
   const decimals = step < 1 ? Math.min(2, (String(step).split(".")[1] || "").length) : 0;
   const shown = value.toFixed(decimals);
   const [draft, setDraft] = useState(shown);
@@ -73,7 +75,7 @@ export function GradeSlider({
       </div>
       <div className="gslider-row">
         <div
-          className={`gslider-track-wrap${track ? " colored" : ""}`}
+          className={`gslider-track-wrap${track ? " colored" : ""}${value === defaultValue && defaultValue > min && defaultValue < max ? " slider-snapped" : ""}`}
           style={
             {
               "--gs-track": track || "var(--bg-3)",
@@ -82,6 +84,13 @@ export function GradeSlider({
             } as CSSProperties
           }
         >
+          {defaultValue > min && defaultValue < max && (
+            <span
+              className={`slider-detent${value === defaultValue ? " on" : ""}`}
+              style={{ left: detentLeft(defaultValue, min, max, 12) }}
+              aria-hidden
+            />
+          )}
           <input
             type="range"
             className="gslider-range"
@@ -90,12 +99,20 @@ export function GradeSlider({
             step={step}
             value={value}
             disabled={disabled}
-            onPointerDown={() => onBegin?.()}
+            onPointerDown={() => {
+              draggingRef.current = true;
+              onBegin?.();
+            }}
+            onPointerUp={() => (draggingRef.current = false)}
+            onPointerCancel={() => (draggingRef.current = false)}
             onKeyDown={(e) => {
               if (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End") onBegin?.();
             }}
             onDoubleClick={reset}
-            onChange={(e) => onChange(Number(e.target.value))}
+            onChange={(e) => {
+              const raw = Number(e.target.value);
+              onChange(draggingRef.current ? snapToDefault(raw, defaultValue, min, max) : raw);
+            }}
           />
         </div>
         <div className="gslider-num">

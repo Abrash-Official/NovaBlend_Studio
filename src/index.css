@@ -3742,3 +3742,34 @@ input[type="color"]::-webkit-color-swatch {
   background: var(--accent);
   cursor: grabbing;
 }
+
+/* Slider magnet: notch at the default value; the thumb glows when snapped */
+.num-slider-track-wrap,
+.gslider-track-wrap {
+  position: relative;
+}
+.slider-detent {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  width: 2px;
+  height: 10px;
+  margin-left: -1px;
+  transform: translateY(-50%);
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--text) 45%, transparent);
+  pointer-events: none;
+}
+.slider-detent.on {
+  opacity: 0;
+}
+.slider-snapped .slider::-webkit-slider-thumb,
+.slider-snapped .num-slider-range::-webkit-slider-thumb,
+.slider-snapped .gslider-range::-webkit-slider-thumb {
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent),
+    0 0 8px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+.slider {
+  position: relative;
+}
