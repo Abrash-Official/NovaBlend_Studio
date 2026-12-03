@@ -15,6 +15,12 @@ import { getLivePlayhead, setLivePlayhead } from "../lib/playheadClock";
 import { IconPause, IconPlay, IconReset } from "./Icons";
 import { CropOverlay, VideoBound } from "./CropOverlay";
 import { VideoSelectionOverlay } from "./VideoSelectionOverlay";
+import { GradeMaskOverlay } from "./adjust/GradeMaskOverlay";
+import { GradeRenderer } from "../lib/gradeRenderer";
+import { gradeIsActive, normalizeGradeCached } from "../lib/colorGrade";
+import { registerPreviewVideo } from "../lib/previewVideos";
+import { resolveGradeAt } from "../lib/adjustLayers";
+import { useGradeUi } from "../lib/gradeUi";
 
 const PREVIEW_FALLBACK_MAX = 540;
 const SEEK_DRIFT_PLAY = 0.15;
@@ -185,6 +191,9 @@ export function PreviewPlayer() {
     startY: number;
   } | null>(null);
   const [selectedBound, setSelectedBound] = useState<VideoBound | null>(null);
+  /** Rect of the video the Adjust-tab mask handles are drawn over. */
+  const [gradeBound, setGradeBound] = useState<VideoBound | null>(null);
+  const lastGradeBoundKeyRef = useRef("");
   const drawnRectsRef = useRef<DrawnRect[]>([]);
   const lastBoundKeyRef = useRef("");
   const lastBoundSetAtRef = useRef(0);
@@ -447,6 +456,10 @@ export function PreviewPlayer() {
     const urlCache = new Map<string, string>();
     const baseRotRef = new Map<string, number>();
     const srcPathRef = new Map<string, string>();
+    // Adjust-tab colour grading: one WebGL canvas per graded clip (LRU).
+    const gradeRenderers = new Map<string, GradeRenderer>();
+    let gradeGlFailed = false;
+    const MAX_GRADE_RENDERERS = 6;
 
     const ensureVideo = async (clipId: string, srcPath: string) => {
       let url = urlCache.get(srcPath);
@@ -477,6 +490,7 @@ export function PreviewPlayer() {
         const bump = () => {
           setPreviewError(null);
           paintDirtyRef.current = true;
+          gradeRenderers.get(clipId)?.markDirty();
         };
         video.addEventListener("loadedmetadata", () => {
           bump();
@@ -517,6 +531,7 @@ export function PreviewPlayer() {
           );
         };
         video.src = url;
+        registerPreviewVideo(clipId, video);
         srcPathRef.set(clipId, srcPath);
         videoRefs.current.set(clipId, video);
         videoLayerRef.current?.appendChild(video);
@@ -572,6 +587,10 @@ export function PreviewPlayer() {
           video.style.display = "none";
           video.muted = true;
         }
+      }
+
+      for (const [id, r] of gradeRenderers) {
+        if (!activeIds.has(id)) r.canvas.style.display = "none";
       }
 
       // Clear fallback canvas each frame
@@ -774,8 +793,62 @@ export function PreviewPlayer() {
           } else {
             video.style.clipPath = "none";
           }
+
+          // Adjust tab grade → draw the frame through WebGL into a canvas that
+          // takes the video's exact place (same rect / transform / opacity).
+          // Adjustment layers on the FX track (or a legacy per-clip grade).
+          const grade = resolveGradeAt(state.clips, state.tracks, clip, ph);
+          let graded = false;
+          if (!gradeGlFailed && grade && gradeIsActive(grade)) {
+            let r = gradeRenderers.get(clip.id);
+            if (r?.isLost) {
+              r.dispose();
+              gradeRenderers.delete(clip.id);
+              r = undefined;
+            }
+            if (!r) {
+              try {
+                r = new GradeRenderer();
+                r.canvas.dataset.gradeFor = clip.id;
+                r.canvas.style.cssText =
+                  "position:absolute;transform-origin:center center;pointer-events:none;display:none;";
+                gradeRenderers.set(clip.id, r);
+              } catch (err) {
+                gradeGlFailed = true;
+                console.warn("[grade] WebGL2 unavailable, showing ungraded preview", err);
+                setPreviewError("Colour grading preview needs WebGL2 (export still applies it)");
+              }
+            }
+            if (r) {
+              const layer = videoLayerRef.current;
+              if (layer && r.canvas.parentElement !== layer) layer.appendChild(r.canvas);
+              if (r.render(video, normalizeGradeCached(grade), playing)) {
+                const cs = r.canvas.style;
+                const vs = video.style;
+                cs.zIndex = vs.zIndex;
+                cs.left = vs.left;
+                cs.top = vs.top;
+                cs.width = vs.width;
+                cs.height = vs.height;
+                cs.opacity = vs.opacity;
+                cs.filter = vs.filter;
+                cs.mixBlendMode = vs.mixBlendMode;
+                cs.transform = vs.transform;
+                cs.clipPath = vs.clipPath;
+                cs.display = "block";
+                vs.display = "none";
+                graded = true;
+              }
+            }
+          }
+          if (!graded) {
+            const r = gradeRenderers.get(clip.id);
+            if (r) r.canvas.style.display = "none";
+          }
         } else if (canvas && video.readyState >= 2) {
           video.style.display = "none";
+          const gr = gradeRenderers.get(clip.id);
+          if (gr) gr.canvas.style.display = "none";
           const ctx = canvas.getContext("2d");
           if (ctx) {
             ctx.save();
@@ -818,7 +891,28 @@ export function PreviewPlayer() {
         }
       }
 
+      // Keep at most a few WebGL contexts alive (browsers cap them).
+      if (gradeRenderers.size > MAX_GRADE_RENDERERS) {
+        const idle = [...gradeRenderers.entries()]
+          .filter(([id]) => !activeIds.has(id))
+          .sort((a, b) => a[1].lastUsed - b[1].lastUsed);
+        while (gradeRenderers.size > MAX_GRADE_RENDERERS && idle.length) {
+          const [id, r] = idle.shift()!;
+          r.dispose();
+          gradeRenderers.delete(id);
+        }
+      }
+
       drawnRectsRef.current = drawn;
+      {
+        const me = useGradeUi.getState().maskEdit;
+        const gb = me ? drawn.find((d) => d.id === me.videoClipId) || drawn[drawn.length - 1] || null : null;
+        const gkey = gb ? `${gb.nx.toFixed(3)},${gb.ny.toFixed(3)},${gb.nw.toFixed(3)},${gb.nh.toFixed(3)}` : "";
+        if (gkey !== lastGradeBoundKeyRef.current) {
+          lastGradeBoundKeyRef.current = gkey;
+          setGradeBound(gb ? { x: gb.nx, y: gb.ny, w: gb.nw, h: gb.nh } : null);
+        }
+      }
       const selId = state.selectedClipId;
       const sel = selId ? drawn.find((d) => d.id === selId) : null;
       const key = sel
@@ -850,6 +944,8 @@ export function PreviewPlayer() {
       cancelled = true;
       cancelAnimationFrame(raf);
       unsub();
+      for (const r of gradeRenderers.values()) r.dispose();
+      gradeRenderers.clear();
     };
   }, []);
 
@@ -1029,6 +1125,9 @@ export function PreviewPlayer() {
               />
               {!boardPanMode && !boardDragging && (
                 <CropOverlay videoBound={selectedBound} />
+              )}
+              {!boardPanMode && !boardDragging && !cropEditing && (
+                <GradeMaskOverlay bound={gradeBound} />
               )}
               <div className="preview-text-layer">
                 {activeTextClips.map((clip) => {

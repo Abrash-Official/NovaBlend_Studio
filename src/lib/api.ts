@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import { gradeExportParams, preloadUserLuts } from "./colorGrade";
+import type { GradeSpan } from "./adjustLayers";
 import {
   activeFxClipAt,
   activeMaskClipAt,
@@ -102,7 +104,24 @@ function toBackendText(text?: TextStyle) {
   };
 }
 
-export function clipsToExportPayload(clips: TimelineClip[]) {
+/** Per video clip: the adjustment-layer grade spans (timeline seconds). */
+export type ExportGradeSpans = Map<string, GradeSpan[]>;
+
+function gradeExportFor(c: TimelineClip, spans?: ExportGradeSpans) {
+  if (c.trackKind !== "video") return { ...gradeExportParams(null), gradeSegments: [] };
+  const list = spans?.get(c.id);
+  if (!list) return { ...gradeExportParams(c.effects.grade), gradeSegments: [] };
+  return {
+    ...gradeExportParams(null),
+    gradeSegments: list.map((sp) => ({
+      start: Math.max(0, sp.start - c.start),
+      end: Math.min(c.duration, sp.end - c.start),
+      ...gradeExportParams(sp.grade),
+    })),
+  };
+}
+
+export function clipsToExportPayload(clips: TimelineClip[], gradeSpans?: ExportGradeSpans) {
   // Bake overlapping F1 look/mask into video clips — backend skips FX track items.
   return clips
     .filter((c) => c.trackKind !== "fx")
@@ -157,7 +176,11 @@ export function clipsToExportPayload(clips: TimelineClip[]) {
         duration: c.duration,
         inPoint: c.inPoint,
         outPoint: c.outPoint,
-        effects: toBackendEffects(effects),
+        // Adjust grades come from adjustment-layer clips (time windows).
+        effects: {
+          ...toBackendEffects(effects),
+          ...gradeExportFor(c, gradeSpans),
+        },
         text: c.trackKind === "text" || c.text ? toBackendText(c.text) : null,
         isStill: !!c.isStill,
         stillPath: c.stillPath || null,
@@ -176,10 +199,16 @@ export async function exportTimeline(args: {
   height: number;
   fps: number;
   backgroundBlur: boolean;
+  gradeSpans?: ExportGradeSpans;
 }) {
+  // Imported .cube LUTs must be in memory before the grade is baked.
+  await preloadUserLuts([
+    ...args.clips.map((c) => c.effects.grade),
+    ...[...(args.gradeSpans?.values() ?? [])].flat().map((sp) => sp.grade),
+  ]);
   return invoke<FfmpegResult>("export_timeline", {
     request: {
-      clips: clipsToExportPayload(args.clips),
+      clips: clipsToExportPayload(args.clips, args.gradeSpans),
       outputPath: args.outputPath,
       width: args.width,
       height: args.height,

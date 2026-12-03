@@ -1,4 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { isAdjustClip } from "../lib/adjustLayers";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
@@ -11,6 +12,7 @@ import {
   isTextClip,
   TimelineClip,
   TrackKind,
+  VOICE_EFFECTS,
 } from "../types/editor";
 import { useEditorStore } from "../store/editorStore";
 import { snapClipStart, snapPlayhead } from "../lib/snap";
@@ -355,6 +357,63 @@ export function Timeline() {
   }, []);
 
   /** CapCut-like stack: text/FX above video, audio below. Always show V/A for layering. */
+  /** Remove a clip property (fade, voice effect) from the timeline. */
+  function removeClipFx(
+    e: React.MouseEvent,
+    clipId: string,
+    patch: Partial<TimelineClip["effects"]>,
+    msg: string,
+    locked: boolean | undefined,
+  ) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (locked) return setStatus("Track is locked");
+    const st = useEditorStore.getState();
+    const c = st.clips.find((x) => x.id === clipId);
+    if (!c) return;
+    st.pushHistory();
+    st.updateClip(clipId, { effects: { ...c.effects, ...patch } });
+    setStatus(msg);
+  }
+
+  /** Drag the inner edge of a fade to stretch / shrink it (like a clip trim). */
+  function beginFadeDrag(
+    e: React.MouseEvent,
+    clipId: string,
+    field: "fadeIn" | "fadeOut" | "audioFadeIn" | "audioFadeOut",
+    edge: "in" | "out",
+    locked: boolean | undefined,
+  ) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (locked) return setStatus("Track is locked");
+    const st = useEditorStore.getState();
+    const c0 = st.clips.find((x) => x.id === clipId);
+    if (!c0) return;
+    st.pushHistory();
+    const startX = e.clientX;
+    const startVal = c0.effects[field] || 0;
+    const maxVal = Math.max(0, c0.duration * 0.48);
+    const z = Math.max(1, useEditorStore.getState().zoom);
+    const onMove = (ev: MouseEvent) => {
+      const dx = (ev.clientX - startX) / z;
+      const v = Math.min(maxVal, Math.max(0, startVal + (edge === "in" ? dx : -dx)));
+      const cur = useEditorStore.getState().clips.find((x) => x.id === clipId);
+      if (!cur) return;
+      useEditorStore.getState().updateClip(clipId, {
+        effects: { ...cur.effects, [field]: Math.round(v * 100) / 100 },
+      });
+      setStatus(`${edge === "in" ? "Fade in" : "Fade out"} ${v.toFixed(2)}s`);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
   const trackLayouts = useMemo(() => {
     const kindOrder = { text: 0, fx: 1, video: 2, audio: 3 } as const;
     const visible = tracks
@@ -1014,6 +1073,8 @@ export function Timeline() {
                   const color =
                     clip.trackKind === "audio"
                       ? "var(--clip-a)"
+                      : isAdjustClip(clip)
+                        ? "var(--clip-adj)"
                       : isFxClip(clip)
                         ? "var(--clip-fx)"
                         : isTextClip(clip)
@@ -1063,14 +1124,24 @@ export function Timeline() {
                   const filmH = showWave
                     ? Math.max(22, Math.floor(clipH * 0.62))
                     : clipH;
-                  const fadeInSec =
-                    clip.trackKind === "audio" || clip.hasAudio
-                      ? clip.effects.audioFadeIn || 0
-                      : clip.effects.fadeIn || 0;
-                  const fadeOutSec =
-                    clip.trackKind === "audio" || clip.hasAudio
-                      ? clip.effects.audioFadeOut || 0
-                      : clip.effects.fadeOut || 0;
+                  // Video: picture fade (transitions) when set, else audio fade.
+                  const fadeInField: "fadeIn" | "audioFadeIn" =
+                    clip.trackKind === "audio" ||
+                    (clip.hasAudio && !(clip.effects.fadeIn > 0))
+                      ? "audioFadeIn"
+                      : "fadeIn";
+                  const fadeOutField: "fadeOut" | "audioFadeOut" =
+                    clip.trackKind === "audio" ||
+                    (clip.hasAudio && !(clip.effects.fadeOut > 0))
+                      ? "audioFadeOut"
+                      : "fadeOut";
+                  const fadeInSec = clip.effects[fadeInField] || 0;
+                  const fadeOutSec = clip.effects[fadeOutField] || 0;
+                  const voice = clip.effects.voiceEffect;
+                  const voiceLabel =
+                    voice && voice !== "none"
+                      ? VOICE_EFFECTS.find((v) => v.id === voice)?.label || voice
+                      : "";
                   const fadeInPx = Math.min(
                     innerW * 0.48,
                     Math.max(0, fadeInSec) * zoom,
@@ -1219,8 +1290,17 @@ export function Timeline() {
                             <div
                               className="tl-fade"
                               style={{ width: fadeInPx }}
-                              title={`Fade in ${fadeInSec.toFixed(2)}s`}
+                              title={`Fade in ${fadeInSec.toFixed(2)}s · drag edge to stretch · right-click to remove`}
                             >
+                              <div
+                                className="tl-fade-grip"
+                                onMouseDown={(e) =>
+                                  beginFadeDrag(e, clip.id, fadeInField, "in", track.locked)
+                                }
+                                onContextMenu={(e) =>
+                                  removeClipFx(e, clip.id, { [fadeInField]: 0 }, "Fade in removed", track.locked)
+                                }
+                              />
                               <svg
                                 className="tl-fade-svg"
                                 viewBox="0 0 100 100"
@@ -1245,8 +1325,17 @@ export function Timeline() {
                             <div
                               className="tl-fade tl-fade-end"
                               style={{ width: fadeOutPx }}
-                              title={`Fade out ${fadeOutSec.toFixed(2)}s`}
+                              title={`Fade out ${fadeOutSec.toFixed(2)}s · drag edge to stretch · right-click to remove`}
                             >
+                              <div
+                                className="tl-fade-grip"
+                                onMouseDown={(e) =>
+                                  beginFadeDrag(e, clip.id, fadeOutField, "out", track.locked)
+                                }
+                                onContextMenu={(e) =>
+                                  removeClipFx(e, clip.id, { [fadeOutField]: 0 }, "Fade out removed", track.locked)
+                                }
+                              />
                               <svg
                                 className="tl-fade-svg"
                                 viewBox="0 0 100 100"
@@ -1266,6 +1355,26 @@ export function Timeline() {
                                 />
                               </svg>
                             </div>
+                          )}
+
+                          {voiceLabel && innerW > 46 && (
+                            <span
+                              className="tl-fx-badge"
+                              title={`Voice effect: ${voiceLabel}`}
+                            >
+                              <span className="truncate">♪ {voiceLabel}</span>
+                              <button
+                                type="button"
+                                className="tl-fx-badge-x"
+                                title="Remove voice effect"
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={(e) =>
+                                  removeClipFx(e, clip.id, { voiceEffect: "none" }, "Voice effect removed", track.locked)
+                                }
+                              >
+                                ×
+                              </button>
+                            </span>
                           )}
 
                           {clip.trackKind === "text" && (

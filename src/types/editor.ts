@@ -1,3 +1,5 @@
+import type { ColorGrade } from "../lib/colorGrade";
+
 export type TrackKind = "video" | "audio" | "text" | "fx";
 
 export type AspectRatioId = "16:9" | "9:16" | "1:1" | "4:5" | "21:9";
@@ -94,6 +96,9 @@ export interface ClipEffects {
   posXKeyframes: Keyframe[];
   posYKeyframes: Keyframe[];
   rotationKeyframes: Keyframe[];
+  /** Adjust tab: colour grade (LUT / HSL / curves / wheels / mask). Optional so
+   *  older projects and FX-layer merges keep working unchanged. */
+  grade?: ColorGrade;
 }
 
 export type KeyframeProp =
@@ -188,6 +193,9 @@ export interface TimelineClip {
   isStill?: boolean;
   /** Path to still frame (jpg) when isStill */
   stillPath?: string;
+  /** Adjustment layer (FX track, effect "adjust"): id of the video track it is
+   *  limited to. Unset = applies to every video track under it. */
+  adjustTrackId?: string;
 }
 
 export function isStillClip(clip: TimelineClip): boolean {
@@ -214,6 +222,8 @@ export function activeFxClipAt(
         t < c.start + c.duration &&
         (!hiddenTrackIndexes || !hiddenTrackIndexes.has(c.trackIndex)) &&
         (c.effects?.effect || "none") !== "none" &&
+        // Adjustment layers carry a colour grade, not a CSS/FFmpeg look.
+        (c.effects?.effect || "") !== "adjust" &&
         (includeMask || (c.effects?.effect || "") !== "mask"),
     )
     .sort((a, b) => a.trackIndex - b.trackIndex);

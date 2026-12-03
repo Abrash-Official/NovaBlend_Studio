@@ -13,6 +13,8 @@ import {
 } from "../types/editor";
 import { AudioInspector } from "./AudioInspector";
 import { ClipInspector } from "./ClipInspector";
+import { AdjustPanel } from "./adjust/AdjustPanel";
+import { isAdjustClip } from "../lib/adjustLayers";
 import { IconText, IconTrash } from "./Icons";
 import { NumberSlider as SliderRow } from "./ui/NumberSlider";
 
@@ -498,6 +500,34 @@ export function PropertiesPanel() {
         clip={clip}
         locked={!!tracks.find((t) => t.index === clip.trackIndex)?.locked}
       />
+    );
+  }
+
+  if (isAdjustClip(clip)) {
+    const locked = !!tracks.find((t) => t.index === clip.trackIndex)?.locked;
+    return (
+      <aside className="panel flex h-full flex-col overflow-hidden">
+        <div className="panel-header gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="panel-title truncate">Adjustment</div>
+            <div className="truncate text-[11px] text-[var(--muted)]">
+              {clip.start.toFixed(2)}s – {(clip.start + clip.duration).toFixed(2)}s · drag its ends on the timeline
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-icon btn-danger h-7 w-7 shrink-0 p-0"
+            title={locked ? "Unlock track to delete" : "Delete adjustment, back to the original video (Del)"}
+            disabled={locked}
+            onClick={() => removeSelectedClip()}
+          >
+            <IconTrash size={13} />
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto">
+          <AdjustPanel clip={clip} locked={locked} />
+        </div>
+      </aside>
     );
   }
 

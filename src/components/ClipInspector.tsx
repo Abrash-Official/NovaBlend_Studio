@@ -13,6 +13,7 @@ import {
 import { NumberSlider } from "./ui/NumberSlider";
 import { KeyframeButton } from "./ui/KeyframeButton";
 import { IconAudio, IconCopy, IconTrash } from "./Icons";
+import { AdjustPanel } from "./adjust/AdjustPanel";
 
 type TabId = "video" | "audio" | "speed" | "color" | "mask";
 
@@ -81,7 +82,7 @@ export function ClipInspector({
     { id: "video", label: "Video" },
     { id: "audio", label: "Audio" },
     { id: "speed", label: "Speed" },
-    { id: "color", label: "Color" },
+    { id: "color", label: "Adjust" },
     { id: "mask", label: "Mask" },
   ];
 
@@ -93,19 +94,6 @@ export function ClipInspector({
       rotation: 0,
       opacity: 1,
       blendMode: "normal",
-    });
-  }
-
-  function resetColor() {
-    updateSelectedEffects({
-      brightness: 0,
-      contrast: 1,
-      saturation: 1,
-      sharpness: 0,
-      temperature: 0,
-      tint: 0,
-      vignetteAmount: 0,
-      softBlur: 0,
     });
   }
 
@@ -249,10 +237,10 @@ export function ClipInspector({
       </div>
 
       <div
-        className={`flex-1 overflow-auto p-3 ${locked ? "pointer-events-none opacity-55" : ""}`}
+        className={`flex-1 overflow-y-auto overflow-x-hidden ${tab === "color" ? "p-0" : "p-3"} ${locked ? "pointer-events-none opacity-55" : ""}`}
       >
         {locked && (
-          <p className="mb-2 text-[11px] text-[var(--warn)]">
+          <p className={`mb-2 text-[11px] text-[var(--warn)]${tab === "color" ? " px-3 pt-2" : ""}`}>
             Track locked — unlock to edit.
           </p>
         )}
@@ -617,91 +605,7 @@ export function ClipInspector({
           </div>
         )}
 
-        {tab === "color" && (
-          <div className="inspector-card">
-            <div className="mb-2 flex items-center justify-between">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
-                Color Adjustments
-              </div>
-              <button type="button" className="btn btn-ghost text-[10px]" onClick={resetColor}>
-                Reset
-              </button>
-            </div>
-            <NumberSlider
-              label="Exposure"
-              min={-0.5}
-              max={0.5}
-              step={0.01}
-              value={fx.brightness}
-              onChange={(brightness) => updateSelectedEffects({ brightness })}
-            />
-            <NumberSlider
-              label="Contrast"
-              min={0.4}
-              max={2.2}
-              step={0.01}
-              value={fx.contrast}
-              onChange={(contrast) => updateSelectedEffects({ contrast })}
-            />
-            <NumberSlider
-              label="Saturation"
-              min={0}
-              max={2.5}
-              step={0.01}
-              value={fx.saturation}
-              onChange={(saturation) => updateSelectedEffects({ saturation })}
-            />
-            <NumberSlider
-              label="Temp"
-              min={-1}
-              max={1}
-              step={0.01}
-              value={fx.temperature ?? 0}
-              onChange={(temperature) => updateSelectedEffects({ temperature })}
-            />
-            <NumberSlider
-              label="Tint"
-              min={-1}
-              max={1}
-              step={0.01}
-              value={fx.tint ?? 0}
-              onChange={(tint) => updateSelectedEffects({ tint })}
-            />
-            <NumberSlider
-              label="Sharpness"
-              min={0}
-              max={2}
-              step={0.01}
-              value={fx.sharpness ?? 0}
-              onChange={(sharpness) => updateSelectedEffects({ sharpness })}
-            />
-            <NumberSlider
-              label="Vignette"
-              min={0}
-              max={1}
-              step={0.01}
-              value={fx.vignetteAmount ?? 0}
-              format={(v) => String(Math.round(v * 100))}
-              parse={(raw) => {
-                const n = Number(raw);
-                return Number.isFinite(n) ? n / 100 : null;
-              }}
-              suffix="%"
-              onChange={(vignetteAmount) =>
-                updateSelectedEffects({ vignetteAmount })
-              }
-            />
-            <NumberSlider
-              label="Blur"
-              min={0}
-              max={12}
-              step={0.1}
-              value={fx.softBlur ?? 0}
-              suffix="px"
-              onChange={(softBlur) => updateSelectedEffects({ softBlur })}
-            />
-          </div>
-        )}
+        {tab === "color" && <AdjustPanel clip={clip} locked={locked} />}
 
         {tab === "mask" && (
           <div className="inspector-card">

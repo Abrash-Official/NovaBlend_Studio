@@ -1,4 +1,5 @@
 import { save } from "@tauri-apps/plugin-dialog";
+import { gradeSpansFor, isAdjustClip, type GradeSpan } from "../lib/adjustLayers";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useMemo, useState } from "react";
 import { useEditorStore } from "../store/editorStore";
@@ -118,8 +119,15 @@ export function ExportDialog() {
         tracks.filter((t) => t.hidden).map((t) => t.index),
       );
       const fxClips = clips.filter(
-        (c) => c.trackKind === "fx" && !hidden.has(c.trackIndex),
+        (c) => c.trackKind === "fx" && !hidden.has(c.trackIndex) && !isAdjustClip(c),
       );
+      // Adjustment layers → per-clip grade time windows.
+      const gradeSpans = new Map<string, GradeSpan[]>();
+      for (const c of clips) {
+        if (c.trackKind !== "video" || hidden.has(c.trackIndex)) continue;
+        const spans = gradeSpansFor(clips, tracks, c);
+        if (spans.length) gradeSpans.set(c.id, spans);
+      }
 
       const exportClips = clips
         .filter((c) => {
@@ -162,6 +170,7 @@ export function ExportDialog() {
         height: previewSize.height,
         fps: localFps,
         backgroundBlur,
+        gradeSpans,
       });
       setExportProgress(100, 0, "Done");
       setStatus(result.message + (result.outputPath ? ` → ${result.outputPath}` : ""));

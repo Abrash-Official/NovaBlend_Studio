@@ -84,6 +84,39 @@ pub struct ClipEffects {
     pub pip_y: f64,
     pub scale_keyframes: Vec<Keyframe>,
     pub opacity_keyframes: Vec<Keyframe>,
+    /// Adjust tab: baked colour grade as .cube text (point operations).
+    #[serde(default)]
+    pub grade_cube: Option<String>,
+    /// Adjust tab spatial parameters (see src/lib/colorGrade.ts spatialParams).
+    #[serde(default)]
+    pub grade_sharpen: f64,
+    #[serde(default)]
+    pub grade_clarity: f64,
+    #[serde(default)]
+    pub grade_grain: f64,
+    #[serde(default)]
+    pub grade_vignette: f64,
+    /// geq alpha expression limiting the grade to a masked area.
+    #[serde(default)]
+    pub grade_mask_expr: Option<String>,
+    /// Adjustment layers that cover only part of the clip: each segment's grade
+    /// is enabled for its time window (seconds from clip start, output time).
+    /// When non-empty the single grade_* fields above are ignored.
+    #[serde(default)]
+    pub grade_segments: Vec<GradeSegment>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GradeSegment {
+    pub start: f64,
+    pub end: f64,
+    pub grade_cube: Option<String>,
+    pub grade_sharpen: f64,
+    pub grade_clarity: f64,
+    pub grade_grain: f64,
+    pub grade_vignette: f64,
+    pub grade_mask_expr: Option<String>,
 }
 
 impl Default for ClipEffects {
@@ -127,6 +160,13 @@ impl Default for ClipEffects {
             pip_y: 0.05,
             scale_keyframes: vec![],
             opacity_keyframes: vec![],
+            grade_cube: None,
+            grade_sharpen: 0.0,
+            grade_clarity: 0.0,
+            grade_grain: 0.0,
+            grade_vignette: 0.0,
+            grade_mask_expr: None,
+            grade_segments: Vec::new(),
         }
     }
 }
@@ -539,8 +579,142 @@ fn lerp_keyframes(keys: &[Keyframe], t: f64, fallback: f64) -> f64 {
     fallback
 }
 
+static GRADE_LABEL_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Write a baked grade LUT to the temp dir (deduplicated by content hash) and
+/// return the path escaped for use inside an FFmpeg filter argument.
+fn write_grade_cube(cube: &str) -> Result<String, String> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    cube.hash(&mut h);
+    let dir = std::env::temp_dir().join("novablend-grade");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("grade dir: {e}"))?;
+    let path = dir.join(format!("{:016x}.cube", h.finish()));
+    if !path.exists() {
+        let tmp = path.with_extension("cube.part");
+        std::fs::write(&tmp, cube).map_err(|e| format!("write LUT: {e}"))?;
+        std::fs::rename(&tmp, &path).map_err(|e| format!("rename LUT: {e}"))?;
+    }
+    let s = path.to_string_lossy().replace('\\', "/");
+    if s.contains('\'') {
+        return Err("LUT temp path contains a quote".into());
+    }
+    // C:/x → C\:/x (same escaping as drawtext fontfile), quoted for spaces.
+    Ok(format!("'{}'", s.replace(':', "\\:")))
+}
+
+/// Adjust-tab grade, applied to the untouched source frame (before crop /
+/// transforms) in the same order as the WebGL preview:
+/// sharpen → clarity → 3D LUT → particles → vignette, optionally masked.
+/// One grade as filters. `window` = (start, end) in the chain's time base
+/// (seconds after trim, before speed/reverse); the grade is enabled only then.
+fn grade_chain(
+    cube: Option<&str>,
+    sharpen: f64,
+    clarity: f64,
+    grain: f64,
+    vignette: f64,
+    mask_expr: Option<&str>,
+    window: Option<(f64, f64)>,
+) -> Vec<String> {
+    let masked = mask_expr
+        .filter(|e| !e.trim().is_empty() && !e.contains('\'') && !e.contains(':'));
+    let win = window
+        .map(|(a, b)| format!(":enable='between(t,{a:.4},{b:.4})'"))
+        .unwrap_or_default();
+    // Unmasked: every filter gets the enable window.
+    // Masked: the graded branch always runs and only the overlay is windowed.
+    let en = if masked.is_some() { String::new() } else { win.clone() };
+    let mut g: Vec<String> = Vec::new();
+    if sharpen > 0.005 {
+        g.push(format!("unsharp=5:5:{:.4}:5:5:0{en}", sharpen.clamp(0.0, 5.0)));
+    }
+    if clarity > 0.005 {
+        g.push(format!("unsharp=13:13:{:.4}:13:13:0{en}", clarity.clamp(0.0, 5.0)));
+    }
+    if let Some(cube) = cube.filter(|c| !c.trim().is_empty()) {
+        match write_grade_cube(cube) {
+            Ok(file) => g.push(format!("lut3d=file={file}:interp=tetrahedral{en}")),
+            Err(e) => eprintln!("[grade] skipping LUT: {e}"),
+        }
+    }
+    if grain > 0.05 {
+        g.push(format!(
+            "format=yuv444p,noise=c0s={}:c0f=t+u{en}",
+            grain.clamp(0.0, 100.0).round() as i64
+        ));
+    }
+    if vignette.abs() > 0.005 {
+        let a = vignette.abs().min(std::f64::consts::FRAC_PI_2);
+        if vignette > 0.0 {
+            g.push(format!("vignette=angle={a:.5}{en}"));
+        } else {
+            // negate takes no other options: "negate=enable=..." not "negate:enable=..."
+            let neg_en = en.replacen(':', "=", 1);
+            g.push(format!("negate{neg_en},vignette=angle={a:.5}{en},negate{neg_en}"));
+        }
+    }
+    if g.is_empty() {
+        return g;
+    }
+    match masked {
+        Some(expr) => {
+            let n = GRADE_LABEL_SEQ.fetch_add(1, Ordering::Relaxed);
+            vec![format!(
+                "split=2[gro{n}][grs{n}];[grs{n}]{},format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{expr}'[grm{n}];[gro{n}][grm{n}]overlay=format=rgb{win}",
+                g.join(",")
+            )]
+        }
+        None => g,
+    }
+}
+
+fn grade_filters(fx: &ClipEffects, clip_duration: f64) -> Vec<String> {
+    if fx.grade_segments.is_empty() {
+        return grade_chain(
+            fx.grade_cube.as_deref(),
+            fx.grade_sharpen,
+            fx.grade_clarity,
+            fx.grade_grain,
+            fx.grade_vignette,
+            fx.grade_mask_expr.as_deref(),
+            None,
+        );
+    }
+    // Segment times are output seconds; the grade runs before speed/reverse,
+    // so map them into the trimmed source's time base.
+    let speed = fx.speed.clamp(0.1, 8.0);
+    let mut out = Vec::new();
+    for seg in &fx.grade_segments {
+        let s = seg.start.max(0.0);
+        let e = seg.end.min(clip_duration);
+        if e - s < 0.0005 {
+            continue;
+        }
+        let whole = s <= 0.0005 && e >= clip_duration - 0.0005;
+        let window = if whole {
+            None
+        } else if fx.reverse {
+            Some(((clip_duration - e).max(0.0) * speed, (clip_duration - s).max(0.0) * speed - 0.0001))
+        } else {
+            Some((s * speed, e * speed - 0.0001))
+        };
+        out.extend(grade_chain(
+            seg.grade_cube.as_deref(),
+            seg.grade_sharpen,
+            seg.grade_clarity,
+            seg.grade_grain,
+            seg.grade_vignette,
+            seg.grade_mask_expr.as_deref(),
+            window,
+        ));
+    }
+    out
+}
+
 fn effect_filters(fx: &ClipEffects, clip_duration: f64) -> Vec<String> {
-    let mut filters = Vec::new();
+    let mut filters = grade_filters(fx, clip_duration);
 
     // Crop (normalized → relative)
     let cw = fx.crop_w.clamp(0.05, 1.0);

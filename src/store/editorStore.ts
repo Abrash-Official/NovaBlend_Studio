@@ -21,7 +21,8 @@ import {
   TimelineTab,
   Track,
 } from "../types/editor";
-import { setLivePlayhead } from "../lib/playheadClock";
+import { getLivePlayhead, setLivePlayhead } from "../lib/playheadClock";
+import { ColorGrade, defaultGrade, gradeIsActive } from "../lib/colorGrade";
 
 type HistorySnap = {
   clips: TimelineClip[];
@@ -223,6 +224,66 @@ function migrateClipTracks(
 }
 
 /** Remove empty extra V/A/T/F layers; keep ≥1 of each kind. Remap clip indices by track id. */
+/**
+ * Grades used to be stored on the video clip itself (invisible on the
+ * timeline). Move each one into an adjustment clip on the FX track that spans
+ * the clip and is scoped to its video track.
+ */
+function migrateClipGradesToLayers(clips: TimelineClip[], tracks: Track[]): TimelineClip[] {
+  const fx = tracks.find((t) => t.kind === "fx");
+  if (!fx) return clips;
+  const added: TimelineClip[] = [];
+  const next = clips.map((c) => {
+    if (c.trackKind !== "video" || !c.effects?.grade) return c;
+    const { grade, ...rest } = c.effects;
+    if (gradeIsActive(grade)) {
+      const vTrack = tracks.find((t) => t.index === c.trackIndex);
+      added.push({
+        id: uid("adj"),
+        mediaId: "",
+        mediaPath: "",
+        previewPath: "",
+        name: vTrack ? `Adjust · ${vTrack.name}` : "Adjustment",
+        trackIndex: fx.index,
+        trackKind: "fx",
+        hasAudio: false,
+        start: c.start,
+        duration: c.duration,
+        inPoint: 0,
+        outPoint: c.duration,
+        effects: { ...DEFAULT_EFFECTS(), effect: "adjust", grade },
+        adjustTrackId: vTrack?.id,
+      });
+    }
+    return { ...c, effects: rest as ClipEffects };
+  });
+  return added.length ? [...next, ...added] : next;
+}
+
+/**
+ * Returns the first FX track, creating "F1" when the project has none, so
+ * effects / masks / adjustments always have a timeline row to live on.
+ */
+function ensureFxTrack(
+  get: () => { tracks: Track[] },
+  set: (p: { tracks: Track[] }) => void,
+): Track | null {
+  const existing = get().tracks.find((t) => t.kind === "fx");
+  if (existing) return existing;
+  const tracks = get().tracks;
+  const track: Track = {
+    id: uid("fx"),
+    kind: "fx",
+    name: kindLabel("fx", 1),
+    index: tracks.length,
+    muted: false,
+    hidden: false,
+    locked: false,
+  };
+  set({ tracks: [...tracks, track] });
+  return track;
+}
+
 function pruneEmptyLayerTracks(
   tracks: Track[],
   clips: TimelineClip[],
@@ -346,6 +407,15 @@ interface EditorState {
   addTextClip: (textPatch?: Partial<TextStyle>) => void;
   addFxClip: (effectId: string) => void;
   addMaskClip: (shape: "box" | "circle" | "rounded" | "square") => void;
+  /** Adds an adjustment-layer clip on the FX track and returns its id ("" on failure). */
+  addAdjustmentClip: (opts: {
+    grade?: ColorGrade;
+    start?: number;
+    duration?: number;
+    /** Limit to this video track (by track id); omit for a global layer */
+    trackId?: string;
+    select?: boolean;
+  }) => string;
   updateClip: (id: string, patch: Partial<TimelineClip>) => void;
   updateSelectedEffects: (patch: Partial<ClipEffects>) => void;
   updateSelectedText: (patch: Partial<TextStyle>) => void;
@@ -965,7 +1035,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   addFxClip: (effectId) => {
     const s = get();
-    const track = s.tracks.find((t) => t.kind === "fx");
+    const track = ensureFxTrack(get, set);
     if (!track) {
       set({ status: "FX track missing" });
       return;
@@ -1049,9 +1119,50 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }));
   },
 
+  addAdjustmentClip: (opts) => {
+    const s = get();
+    const track = ensureFxTrack(get, set);
+    if (!track) {
+      set({ status: "FX track missing" });
+      return "";
+    }
+    if (track.locked) {
+      set({ status: "FX track is locked" });
+      return "";
+    }
+    const start = Math.max(0, opts.start ?? s.playhead);
+    const duration = Math.max(0.2, opts.duration ?? 5);
+    const scope = opts.trackId ? s.tracks.find((t) => t.id === opts.trackId) : undefined;
+    const clip: TimelineClip = {
+      id: uid("adj"),
+      mediaId: "",
+      mediaPath: "",
+      previewPath: "",
+      name: scope ? `Adjust · ${scope.name}` : "Adjustment",
+      trackIndex: track.index,
+      trackKind: "fx",
+      hasAudio: false,
+      start,
+      duration,
+      inPoint: 0,
+      outPoint: duration,
+      effects: { ...DEFAULT_EFFECTS(), effect: "adjust", grade: opts.grade ?? defaultGrade() },
+      adjustTrackId: scope?.id,
+    };
+    set((st) => ({
+      clips: [...st.clips, clip],
+      ...(opts.select ? { selectedClipId: clip.id } : {}),
+      dirty: true,
+      status: scope
+        ? `Adjustment added on the timeline for ${scope.name} · drag its ends to change where it applies`
+        : "Adjustment layer added · it grades every video under it",
+    }));
+    return clip.id;
+  },
+
   addMaskClip: (shape) => {
     const s = get();
-    const track = s.tracks.find((t) => t.kind === "fx");
+    const track = ensureFxTrack(get, set);
     if (!track) {
       set({ status: "FX track missing" });
       return;
@@ -1741,7 +1852,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         const tracks = normalizeTracks(snap.tracks);
         const clips = migrateClipTracks(snap.clips, tracks);
         const pruned = pruneEmptyLayerTracks(tracks, clips);
-        return { tracks: pruned.tracks, clips: pruned.clips };
+        return {
+          tracks: pruned.tracks,
+          clips: migrateClipGradesToLayers(pruned.clips, pruned.tracks),
+        };
       })(),
       selectedClipId: null,
       playhead: snap.playhead || 0,
@@ -1798,3 +1912,15 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     };
   },
 }));
+
+// The timeline needle reads the live playhead clock. Some paths (opening a
+// project, switching / creating timelines) write `playhead` straight into the
+// store, which left the needle at the old position while the preview used the
+// new time (e.g. text visible under the needle but not drawn). Mirror every
+// store playhead change into the live clock while paused; during playback the
+// preview's clock is the source of truth.
+useEditorStore.subscribe((s, prev) => {
+  if (s.playhead !== prev.playhead && !s.isPlaying && getLivePlayhead() !== s.playhead) {
+    setLivePlayhead(s.playhead);
+  }
+});
