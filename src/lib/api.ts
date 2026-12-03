@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { gradeExportParams, preloadUserLuts } from "./colorGrade";
+import { clipAnimExport } from "./clipAnimations";
 import type { GradeSpan } from "./adjustLayers";
 import {
   activeFxClipAt,
@@ -180,6 +181,7 @@ export function clipsToExportPayload(clips: TimelineClip[], gradeSpans?: ExportG
         effects: {
           ...toBackendEffects(effects),
           ...gradeExportFor(c, gradeSpans),
+          anim: c.trackKind === "video" ? clipAnimExport(c.effects, c.duration) : null,
         },
         text: c.trackKind === "text" || c.text ? toBackendText(c.text) : null,
         isStill: !!c.isStill,

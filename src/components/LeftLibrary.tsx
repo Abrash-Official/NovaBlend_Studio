@@ -18,6 +18,7 @@ import {
   IconText,
   IconTransitions,
 } from "./Icons";
+import { FrameBar, LookThumb } from "./library/FrameCards";
 
 const TOOLS: { id: LibraryTool; label: string; icon: typeof IconMedia }[] = [
   { id: "media", label: "Media", icon: IconMedia },
@@ -380,6 +381,7 @@ export function LeftLibrary() {
               <span className="panel-title">Effects</span>
             </div>
             <div className="flex-1 overflow-y-auto overflow-x-hidden p-2">
+              <FrameBar />
               <p className="mb-2 text-[11px] text-[var(--muted)]">
                 Adds a purple block on <strong>F1</strong> — trim length on the timeline.
               </p>
@@ -393,7 +395,7 @@ export function LeftLibrary() {
                     onClick={() => applyEffect(p.id)}
                   >
                     <div className="lib-card-thumb">
-                      <SceneThumb effectId={p.id} />
+                      <LookThumb effectId={p.id} fallback={<SceneThumb effectId={p.id} />} />
                       <span className="lib-card-tag">{p.group}</span>
                     </div>
                     <div className="lib-card-title">{p.label}</div>
@@ -473,6 +475,7 @@ export function LeftLibrary() {
               <span className="panel-title">Filters</span>
             </div>
             <div className="flex-1 overflow-y-auto overflow-x-hidden p-2">
+              <FrameBar />
               <p className="mb-2 text-[11px] text-[var(--muted)]">
                 Click to place on <strong>F1</strong> · stretch the block to set duration.
               </p>
@@ -487,7 +490,7 @@ export function LeftLibrary() {
                     onClick={() => applyEffect(p.id)}
                   >
                     <div className="lib-card-thumb">
-                      <SceneThumb effectId={p.id} />
+                      <LookThumb effectId={p.id} fallback={<SceneThumb effectId={p.id} />} />
                     </div>
                     <div className="lib-card-title">{p.label}</div>
                   </button>
@@ -506,7 +509,7 @@ export function LeftLibrary() {
                     onClick={() => applyEffect(p.id)}
                   >
                     <div className="lib-card-thumb">
-                      <SceneThumb effectId={p.id} />
+                      <LookThumb effectId={p.id} fallback={<SceneThumb effectId={p.id} />} />
                     </div>
                     <div className="lib-card-title">{p.label}</div>
                   </button>

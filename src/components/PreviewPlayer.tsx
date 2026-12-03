@@ -11,6 +11,7 @@ import {
   TimelineClip,
 } from "../types/editor";
 import { resolveMediaUrl } from "../lib/mediaUrl";
+import { animCssTransform, clipAnimAt } from "../lib/clipAnimations";
 import { getLivePlayhead, setLivePlayhead } from "../lib/playheadClock";
 import { IconPause, IconPlay, IconReset } from "./Icons";
 import { CropOverlay, VideoBound } from "./CropOverlay";
@@ -650,6 +651,8 @@ export function PreviewPlayer() {
         );
         const posX = lerp(fx.posXKeyframes || [], localT, fx.posX ?? 0);
         const posY = lerp(fx.posYKeyframes || [], localT, fx.posY ?? 0);
+        // Animation tab (In / Out / Combo): same formulas as the export.
+        const anim = clipAnimAt(fx, localT, clip.duration);
         const opacity =
           lerp(fx.opacityKeyframes, localT, fx.opacity) *
           fadeMultiplier(
@@ -657,7 +660,8 @@ export function PreviewPlayer() {
             clip.duration,
             fx.fadeIn || 0,
             fx.fadeOut || 0,
-          );
+          ) *
+          (anim ? anim.a : 1);
 
         const hiddenFx = new Set(
           state.tracks
@@ -776,18 +780,22 @@ export function PreviewPlayer() {
         if (!needsCanvas) {
           video.style.display = "block";
           video.style.zIndex = String(1000 - clip.trackIndex);
-          video.style.left = `${(dx / W) * 100}%`;
-          video.style.top = `${(dy / H) * 100}%`;
+          video.style.left = `${(dx / W + (anim ? anim.x : 0)) * 100}%`;
+          video.style.top = `${(dy / H + (anim ? anim.y : 0)) * 100}%`;
           video.style.width = `${(dw / W) * 100}%`;
           video.style.height = `${(dh / H) * 100}%`;
           video.style.objectFit = "fill";
           video.style.opacity = String(opacity);
-          video.style.filter = cssFilterForEffect(lookId, lookFx);
+          video.style.filter =
+            cssFilterForEffect(lookId, lookFx) +
+            (anim && Math.abs(anim.b - 1) > 0.001
+              ? ` brightness(${anim.b.toFixed(3)})`
+              : "");
           video.style.mixBlendMode =
             fx.blendMode && fx.blendMode !== "normal"
               ? fx.blendMode
               : "normal";
-          video.style.transform = `rotate(${totalRot}deg) scale(${sx}, ${sy})`;
+          video.style.transform = `${anim ? `${animCssTransform(anim)} ` : ""}rotate(${totalRot}deg) scale(${sx}, ${sy})`;
           if (maskFx) {
             const mx = (maskFx.cropX || 0) * 100;
             const my = (maskFx.cropY || 0) * 100;
@@ -865,9 +873,13 @@ export function PreviewPlayer() {
             ctx.save();
             ctx.globalAlpha = opacity;
             ctx.translate(
-              canvas.width / 2 + posX * canvas.width,
-              canvas.height / 2 + posY * canvas.height,
+              canvas.width / 2 + (posX + (anim ? anim.x : 0)) * canvas.width,
+              canvas.height / 2 + (posY + (anim ? anim.y : 0)) * canvas.height,
             );
+            if (anim) {
+              ctx.rotate((anim.r * Math.PI) / 180);
+              ctx.scale(anim.sx, anim.sy);
+            }
             ctx.rotate((totalRot * Math.PI) / 180);
             ctx.scale(sx, sy);
             const tw = Math.min(PREVIEW_FALLBACK_MAX, canvas.width) * (dw / W);

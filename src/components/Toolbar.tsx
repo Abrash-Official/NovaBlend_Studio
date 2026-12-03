@@ -54,12 +54,12 @@ export function Toolbar() {
     void listen<PreviewProgressEvent>("preview-progress", (event) => {
       const { sourcePath, percent, etaSeconds, message } = event.payload;
       const media = useEditorStore.getState().media.find((m) => m.path === sourcePath);
-      if (!media) return;
+      if (!media || media.proxyStatus === "native") return;
       updateMedia(media.id, {
         progressPercent: percent,
         progressEtaSeconds: etaSeconds,
         statusMessage: message,
-        proxyStatus: media.proxyStatus === "native" ? "native" : "building",
+        proxyStatus: "building",
       });
     }).then((fn) => offs.push(fn));
 
@@ -73,6 +73,8 @@ export function Toolbar() {
       const state = useEditorStore.getState();
       const media = state.media.find((m) => m.path === sourcePath);
       if (!media) return;
+      // Plays natively already: never swap it onto a proxy.
+      if (media.proxyStatus === "native") return;
       const proxyStatus =
         stage === "full" ? "full" : stage === "head" ? "head" : stage === "native" ? "native" : "building";
       updateMedia(media.id, {

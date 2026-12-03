@@ -1837,7 +1837,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     });
   },
 
-  loadSnapshot: (snap) =>
+  loadSnapshot: (snap) => {
+    // Media stuck on an old preview proxy goes back to the original file when
+    // it decodes natively (runs after the project is shown, non-blocking).
+    window.setTimeout(() => {
+      void import("../lib/importMediaFiles").then((m) => m.repairStaleProxies());
+    }, 0);
     set({
       projectName: snap.name,
       projectPath: snap.filePath || null,
@@ -1878,7 +1883,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       activeTimelineId: snap.activeTimelineId || "tl_1",
       timelineBundles: snap.timelineBundles || {},
       magnetEnabled: true,
-    }),
+    });
+  },
 
   toSnapshot: () => {
     const s = get();

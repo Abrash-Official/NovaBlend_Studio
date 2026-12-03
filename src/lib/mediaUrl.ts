@@ -26,11 +26,17 @@ export function mediaUrlCachedOrAsset(path: string): string {
   return urlCache.get(path) || convertFileSrc(path);
 }
 
-/** Probe whether WebView2 can natively decode this file (HEVC hardware). */
-export async function canNativeDecode(
+export type NativeDecodeResult = "ok" | "fail" | "timeout";
+
+/**
+ * Probe whether WebView2 can natively decode this file (HEVC hardware).
+ * "timeout" means the check was inconclusive (e.g. the first, cold read of a
+ * multi-GB file is slow) and must NOT be treated as "can't decode".
+ */
+export async function nativeDecodeCheck(
   path: string,
-  timeoutMs = 1500,
-): Promise<boolean> {
+  timeoutMs = 8000,
+): Promise<NativeDecodeResult> {
   const url = await resolveMediaUrl(path);
   return new Promise((resolve) => {
     const video = document.createElement("video");
@@ -38,7 +44,7 @@ export async function canNativeDecode(
     video.playsInline = true;
     video.preload = "auto";
     let done = false;
-    const finish = (ok: boolean) => {
+    const finish = (r: NativeDecodeResult) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
@@ -48,13 +54,34 @@ export async function canNativeDecode(
       } catch {
         /* ignore */
       }
-      resolve(ok);
+      resolve(r);
     };
-    const timer = window.setTimeout(() => finish(false), timeoutMs);
+    const timer = window.setTimeout(() => finish("timeout"), timeoutMs);
     video.onloadeddata = () => {
-      finish(video.videoWidth > 0 && video.videoHeight > 0);
+      finish(video.videoWidth > 0 && video.videoHeight > 0 ? "ok" : "fail");
     };
-    video.onerror = () => finish(false);
+    video.onerror = () => finish("fail");
     video.src = url;
   });
+}
+
+/** True when the WebView reports HEVC playback support at all. */
+export function webviewSupportsHevc(): boolean {
+  try {
+    const v = document.createElement("video");
+    return (
+      v.canPlayType('video/mp4; codecs="hvc1.1.6.L153.B0"') !== "" ||
+      v.canPlayType('video/mp4; codecs="hev1.1.6.L153.B0"') !== ""
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Legacy boolean form (true only when decoding was confirmed). */
+export async function canNativeDecode(
+  path: string,
+  timeoutMs = 1500,
+): Promise<boolean> {
+  return (await nativeDecodeCheck(path, timeoutMs)) === "ok";
 }

@@ -3,7 +3,7 @@ import {
   probeMedia,
   startBackgroundProxy,
 } from "./api";
-import { canNativeDecode } from "./mediaUrl";
+import { nativeDecodeCheck, webviewSupportsHevc } from "./mediaUrl";
 import { useEditorStore } from "../store/editorStore";
 
 function uid() {
@@ -87,10 +87,15 @@ export async function importMediaFiles(paths: string[]) {
         continue;
       }
 
-      // HEVC / exotic: try native WebView2 hardware decode first
+      // HEVC / exotic: try native WebView2 hardware decode first. The clip is
+      // already on the timeline and editable while this runs. A slow first
+      // read of a big file is NOT a failure: only a real decode error builds a
+      // proxy (a full proxy re-encodes the whole video on the CPU).
       if (isHevc(probe.codec) || !isBrowserFriendly(probe.codec)) {
         setStatus(`Checking hardware decode: ${name}…`);
-        const nativeOk = await canNativeDecode(probe.path, 1500);
+        const check = await nativeDecodeCheck(probe.path, 8000);
+        const nativeOk =
+          check === "ok" || (check === "timeout" && isHevc(probe.codec) && webviewSupportsHevc());
         if (nativeOk) {
           updateMedia(id, {
             previewPath: probe.path,
@@ -144,6 +149,42 @@ export async function importMediaFiles(paths: string[]) {
     } catch (e) {
       setStatus(`Import failed: ${e}`);
     }
+  }
+}
+
+/**
+ * On project open: media left on a preview proxy ("building"/"head", e.g. from
+ * an older build or an interrupted job) switches back to the original file when
+ * the WebView can decode it natively — no proxy, no FFmpeg, plays instantly.
+ */
+export async function repairStaleProxies() {
+  const candidates = useEditorStore
+    .getState()
+    .media.filter(
+      (m) =>
+        m.hasVideo &&
+        m.path &&
+        (m.proxyStatus === "building" || m.proxyStatus === "head"),
+    );
+  for (const item of candidates) {
+    const check = await nativeDecodeCheck(item.path, 8000);
+    const ok =
+      check === "ok" ||
+      (check === "timeout" && isHevc(item.codec || "") && webviewSupportsHevc());
+    if (!ok) continue;
+    const { updateMedia } = useEditorStore.getState();
+    updateMedia(item.id, {
+      previewPath: item.path,
+      proxyStatus: "native",
+      statusMessage: "Ready · native",
+      progressPercent: 100,
+      progressEtaSeconds: 0,
+    });
+    useEditorStore.setState((s) => ({
+      clips: s.clips.map((c) =>
+        c.mediaId === item.id ? { ...c, previewPath: item.path } : c,
+      ),
+    }));
   }
 }
 

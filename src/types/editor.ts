@@ -1,3 +1,4 @@
+import type { ClipAnim } from "../lib/clipAnimations";
 import type { ColorGrade } from "../lib/colorGrade";
 
 export type TrackKind = "video" | "audio" | "text" | "fx";
@@ -99,6 +100,10 @@ export interface ClipEffects {
   /** Adjust tab: colour grade (LUT / HSL / curves / wheels / mask). Optional so
    *  older projects and FX-layer merges keep working unchanged. */
   grade?: ColorGrade;
+  /** Animation tab: In / Out / Combo presets (see lib/clipAnimations). */
+  animIn?: ClipAnim | null;
+  animOut?: ClipAnim | null;
+  animCombo?: ClipAnim | null;
 }
 
 export type KeyframeProp =

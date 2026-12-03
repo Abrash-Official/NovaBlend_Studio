@@ -104,6 +104,135 @@ pub struct ClipEffects {
     /// When non-empty the single grade_* fields above are ignored.
     #[serde(default)]
     pub grade_segments: Vec<GradeSegment>,
+    /// Animation tab (In / Out / Combo), pre-built by the frontend as FFmpeg
+    /// expressions in clip-local seconds `T`.
+    #[serde(default)]
+    pub anim: Option<ClipAnimExport>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ClipAnimExport {
+    /// Offset as a fraction of the canvas width / height.
+    pub x: Option<String>,
+    pub y: Option<String>,
+    /// Scale multipliers per axis.
+    pub sx: Option<String>,
+    pub sy: Option<String>,
+    /// Rotation in degrees, clockwise.
+    pub r: Option<String>,
+    /// Opacity multiplier 0..1 and brightness multiplier.
+    pub a: Option<String>,
+    pub b: Option<String>,
+    /// Clip-local [start, end] seconds where anything moves.
+    pub ranges: Vec<[f64; 2]>,
+}
+
+/// Make an expression safe to put inside '...' in a filtergraph.
+fn anim_expr_ok(e: &str) -> bool {
+    !e.is_empty()
+        && e.chars().all(|c| c.is_ascii_alphanumeric() || "+-*/()., _".contains(c))
+}
+
+/// Animate one clip layer (already contain-fit/scaled, rgba, PTS from 0).
+/// The layer is placed on a transparent canvas 2 px larger than the output on
+/// every side (so edges never smear), moved/scaled/rotated with `perspective`
+/// and faded/brightened with `geq` only while the animation runs. The result
+/// is meant to be overlaid at (-2, -2). Returns false if nothing was added.
+#[allow(clippy::too_many_arguments)]
+fn push_anim_layer(
+    parts: &mut Vec<String>,
+    anim: &ClipAnimExport,
+    input: &str,
+    output: &str,
+    tag: &str,
+    w: u32,
+    h: u32,
+    fps: f64,
+    pos_x: f64,
+    pos_y: f64,
+    dur: f64,
+) -> bool {
+    let all = [&anim.x, &anim.y, &anim.sx, &anim.sy, &anim.r, &anim.a, &anim.b];
+    if all.iter().all(|e| e.is_none()) || anim.ranges.is_empty() {
+        return false;
+    }
+    if all.iter().any(|e| e.as_deref().is_some_and(|s| !anim_expr_ok(s))) {
+        return false;
+    }
+    let enable = anim
+        .ranges
+        .iter()
+        .map(|[a, b]| format!("between(t,{:.4},{:.4})", a - 0.001, b + 0.001))
+        .collect::<Vec<_>>()
+        .join("+");
+    let lw = w + 4;
+    let lh = h + 4;
+    // Place on an output-sized transparent canvas, then add a 2 px transparent
+    // ring: perspective repeats edge pixels, and the ring keeps those clear
+    // even when the clip runs past the frame edge.
+    parts.push(format!(
+        "color=c=black@0.0:s={w}x{h}:r={fps}:d={dur:.4},format=rgba[{tag}cv]"
+    ));
+    parts.push(format!(
+        "[{tag}cv][{input}]overlay=x='(W-w)/2+{w}*{pos_x}':y='(H-h)/2+{h}*{pos_y}':format=rgb:shortest=1,format=rgba,pad={lw}:{lh}:2:2:color=black@0.0[{tag}pl]"
+    ));
+    let mut chain: Vec<String> = Vec::new();
+    let moves = [&anim.x, &anim.y, &anim.sx, &anim.sy, &anim.r]
+        .iter()
+        .any(|e| e.is_some());
+    if moves {
+        // perspective has no time variable: frame index / fps (the canvas
+        // above fixes the frame rate, so this is exact).
+        let tt = format!("(in/{fps})");
+        let sub = |e: &Option<String>, d: &str| {
+            e.as_deref().unwrap_or(d).replace('T', &tt)
+        };
+        let ox = format!("{w}*({})", sub(&anim.x, "0"));
+        let oy = format!("{h}*({})", sub(&anim.y, "0"));
+        let sx = sub(&anim.sx, "1");
+        let sy = sub(&anim.sy, "1");
+        let rad = format!("(({})*PI/180)", sub(&anim.r, "0"));
+        let cx = lw as f64 / 2.0 + w as f64 * pos_x;
+        let cy = lh as f64 / 2.0 + h as f64 * pos_y;
+        let mut corners = Vec::new();
+        for (i, (px, py)) in [(0.0, 0.0), (lw as f64, 0.0), (0.0, lh as f64), (lw as f64, lh as f64)]
+            .iter()
+            .enumerate()
+        {
+            let dx = px - cx;
+            let dy = py - cy;
+            corners.push(format!(
+                "x{i}='{cx:.3}+{ox}+cos({rad})*({sx})*({dx:.3})-sin({rad})*({sy})*({dy:.3})':y{i}='{cy:.3}+{oy}+sin({rad})*({sx})*({dx:.3})+cos({rad})*({sy})*({dy:.3})'"
+            ));
+        }
+        chain.push(format!(
+            "perspective={}:sense=destination:eval=frame:enable='{enable}'",
+            corners.join(":")
+        ));
+    }
+    if anim.a.is_some() || anim.b.is_some() {
+        let a = anim.a.as_deref().unwrap_or("1");
+        let b = anim.b.as_deref().unwrap_or("1");
+        let ch = |c: &str| {
+            if anim.b.is_some() {
+                format!("min(255,{c}(X,Y)*({b}))")
+            } else {
+                format!("{c}(X,Y)")
+            }
+        };
+        chain.push(format!(
+            "geq=r='{}':g='{}':b='{}':a='alpha(X,Y)*({a})':enable='{enable}'",
+            ch("r"),
+            ch("g"),
+            ch("b")
+        ));
+    }
+    if chain.is_empty() {
+        chain.push("null".into());
+    }
+    parts.push(format!("[{tag}pl]{}[{output}]", chain.join(",")));
+    true
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -167,6 +296,7 @@ impl Default for ClipEffects {
             grade_vignette: 0.0,
             grade_mask_expr: None,
             grade_segments: Vec::new(),
+            anim: None,
         }
     }
 }
@@ -1234,9 +1364,30 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
                     }
                     fg_chain.push_str(&format!(",setsar=1,format=rgba[{fg}]"));
                     filter_parts.push(fg_chain);
-                    filter_parts.push(format!(
-                        "[{bg}][{fg}]overlay=x=(W-w)/2+W*{pos_x}:y=(H-h)/2+H*{pos_y},format=rgba[{composed}]"
-                    ));
+                    let animated = clip.effects.anim.as_ref().is_some_and(|anim| {
+                        push_anim_layer(
+                            &mut filter_parts,
+                            anim,
+                            &fg,
+                            &format!("{fg}an"),
+                            &format!("an{ci}"),
+                            w,
+                            h,
+                            fps,
+                            pos_x,
+                            pos_y,
+                            out_dur,
+                        )
+                    });
+                    if animated {
+                        filter_parts.push(format!(
+                            "[{bg}][{fg}an]overlay=x=-2:y=-2,format=rgba[{composed}]"
+                        ));
+                    } else {
+                        filter_parts.push(format!(
+                            "[{bg}][{fg}]overlay=x=(W-w)/2+W*{pos_x}:y=(H-h)/2+H*{pos_y},format=rgba[{composed}]"
+                        ));
+                    }
                     if clip.start > 0.001 {
                         filter_parts.push(format!(
                             "[{composed}]setpts=PTS+{}/TB[vc{ci}d]",
@@ -1281,22 +1432,38 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
                     }
                     chain.push("setsar=1".into());
                     chain.push("format=rgba".into());
-                    if clip.start > 0.001 {
-                        chain.push(format!("setpts=PTS+{}/TB", clip.start));
-                    }
                     let label = format!("v{ci}");
-                    filter_parts.push(format!(
-                        "{}{}[{label}]",
-                        chain[0],
-                        chain[1..].join(",")
-                    ));
-                    video_labels.push((
-                        label,
-                        clip.start,
-                        out_dur,
-                        clip.track_index,
-                        clip.effects.clone(),
-                    ));
+                    let raw = format!("v{ci}raw");
+                    filter_parts.push(format!("{}{}[{raw}]", chain[0], chain[1..].join(",")));
+                    // Animated: the layer becomes canvas-sized (placed + moved
+                    // inside), so it is overlaid at the fixed (-2, -2) corner.
+                    let animated = clip.effects.anim.as_ref().is_some_and(|anim| {
+                        push_anim_layer(
+                            &mut filter_parts,
+                            anim,
+                            &raw,
+                            &format!("v{ci}an"),
+                            &format!("an{ci}"),
+                            w,
+                            h,
+                            fps,
+                            pos_x,
+                            pos_y,
+                            out_dur,
+                        )
+                    });
+                    let src = if animated { format!("v{ci}an") } else { raw };
+                    if clip.start > 0.001 {
+                        filter_parts.push(format!("[{src}]setpts=PTS+{}/TB[{label}]", clip.start));
+                    } else {
+                        filter_parts.push(format!("[{src}]null[{label}]"));
+                    }
+                    let mut fx = clip.effects.clone();
+                    if animated {
+                        fx.pos_x = 0.0;
+                        fx.pos_y = 0.0;
+                    }
+                    video_labels.push((label, clip.start, out_dur, clip.track_index, fx));
                 }
             }
 
@@ -1988,9 +2155,18 @@ fn encode_proxy_window(
     label: &str,
 ) -> Result<(), String> {
     let encoder = selected_h264_encoder(ffmpeg);
-    let out_str = out.to_string_lossy().to_string();
+    // Encode to a temp name and rename at the end, so a stopped or crashed job
+    // never leaves a truncated file that later looks like a finished proxy.
+    let tmp = out.with_extension("part.mp4");
+    let out_str = tmp.to_string_lossy().to_string();
     let vf = orientation_vf(rotation, 540);
     emit_progress(app, path, 1.0, duration, label);
+    // The long full-length proxy keeps most of the CPU free for the user
+    // (it used to take every core for the whole video length).
+    let bg_threads = std::thread::available_parallelism()
+        .map(|n| (n.get() / 3).max(2))
+        .unwrap_or(2)
+        .to_string();
 
     let mut args: Vec<String> = vec![
         "-y".into(),
@@ -2025,9 +2201,35 @@ fn encode_proxy_window(
         "2".into(),
         "-movflags".into(),
         "+faststart".into(),
-        out_str,
     ]);
+    if low_priority {
+        // Decoder threads go before -i, encoder threads before the output.
+        let at = args.iter().position(|a| a == "-i").unwrap_or(0);
+        args.splice(at..at, ["-threads".to_string(), bg_threads.clone()]);
+        args.extend(["-threads".to_string(), bg_threads.clone()]);
+    }
+    args.push(out_str);
+    let result = encode_proxy_run(app, ffmpeg, args, path, duration, low_priority);
+    match result {
+        Ok(()) => std::fs::rename(&tmp, out).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("proxy rename: {e}")
+        }),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
 
+fn encode_proxy_run(
+    app: &AppHandle,
+    ffmpeg: &Path,
+    args: Vec<String>,
+    path: &str,
+    duration: f64,
+    low_priority: bool,
+) -> Result<(), String> {
     if low_priority {
         // Custom spawn with below-normal priority
         use std::io::{BufRead, BufReader};
@@ -2081,7 +2283,6 @@ fn encode_proxy_window(
             if let Some(ref mut s) = stderr_pipe {
                 let _ = std::io::Read::read_to_string(s, &mut err);
             }
-            let _ = std::fs::remove_file(out);
             return Err(if err.trim().is_empty() {
                 "proxy encode failed".into()
             } else {
@@ -2090,10 +2291,7 @@ fn encode_proxy_window(
         }
         Ok(())
     } else {
-        run_ffmpeg_with_progress(app, ffmpeg, args, path, duration.max(0.1)).map_err(|e| {
-            let _ = std::fs::remove_file(out);
-            e
-        })
+        run_ffmpeg_with_progress(app, ffmpeg, args, path, duration.max(0.1)).map(|_| ())
     }
 }
 

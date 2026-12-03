@@ -14,8 +14,9 @@ import { NumberSlider } from "./ui/NumberSlider";
 import { KeyframeButton } from "./ui/KeyframeButton";
 import { IconAudio, IconCopy, IconTrash } from "./Icons";
 import { AdjustPanel } from "./adjust/AdjustPanel";
+import { AnimationPanel } from "./AnimationPanel";
 
-type TabId = "video" | "audio" | "speed" | "color" | "mask";
+type TabId = "video" | "audio" | "speed" | "animation" | "color" | "mask";
 
 function volumeToDb(v: number) {
   if (v <= 0.001) return "-∞";
@@ -82,6 +83,9 @@ export function ClipInspector({
     { id: "video", label: "Video" },
     { id: "audio", label: "Audio" },
     { id: "speed", label: "Speed" },
+    ...(clip.trackKind === "video"
+      ? [{ id: "animation" as TabId, label: "Animation" }]
+      : []),
     { id: "color", label: "Adjust" },
     { id: "mask", label: "Mask" },
   ];
@@ -223,7 +227,10 @@ export function ClipInspector({
         </button>
       </div>
 
-      <div className="inspector-tabs">
+      <div
+        className="inspector-tabs"
+        style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}
+      >
         {tabs.map((t) => (
           <button
             key={t.id}
@@ -605,6 +612,7 @@ export function ClipInspector({
           </div>
         )}
 
+        {tab === "animation" && <AnimationPanel clip={clip} locked={locked} />}
         {tab === "color" && <AdjustPanel clip={clip} locked={locked} />}
 
         {tab === "mask" && (
