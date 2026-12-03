@@ -26,6 +26,14 @@ const PREVIEW_FALLBACK_MAX = 540;
 const SEEK_DRIFT_PLAY = 0.15;
 const SEEK_DRIFT_PAUSE = 0.05;
 
+/**
+ * Real length (seconds) of each preview file, learned when it loads. A preview
+ * proxy shorter than the time being shown (e.g. a "head" proxy that only covers
+ * the start, or a leftover one from an older build) must fall back to the
+ * original file, or the preview freezes / goes black past its end.
+ */
+const previewFileDuration = new Map<string, number>();
+
 type VideoDrag = {
   id: string;
   originX: number;
@@ -493,6 +501,9 @@ export function PreviewPlayer() {
           gradeRenderers.get(clipId)?.markDirty();
         };
         video.addEventListener("loadedmetadata", () => {
+          if (video && Number.isFinite(video.duration) && video.duration > 0) {
+            previewFileDuration.set(srcPath, video.duration);
+          }
           bump();
           const st = useEditorStore.getState();
           const clip = st.clips.find((c) => c.id === clipId);
@@ -620,8 +631,8 @@ export function PreviewPlayer() {
         if (
           original &&
           src !== original &&
-          /_head\.mp4$/i.test(src) &&
-          mediaT > 58
+          ((/_head\.mp4$/i.test(src) && mediaT > 58) ||
+            mediaT > (previewFileDuration.get(src) ?? Infinity) - 0.25)
         ) {
           src = original;
         }
