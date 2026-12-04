@@ -12,6 +12,7 @@ import {
 } from "../types/editor";
 import { resolveMediaUrl } from "../lib/mediaUrl";
 import { setElementGain, VOLUME_MAX } from "../lib/audioEngine";
+import { stopPreviewAudio, syncPreviewAudio } from "../lib/previewAudio";
 import { animCssTransform, clipAnimAt } from "../lib/clipAnimations";
 import { vignetteAngles, vignetteGradient } from "../lib/lookFilter";
 import { getLivePlayhead, setLivePlayhead } from "../lib/playheadClock";
@@ -605,6 +606,14 @@ export function PreviewPlayer() {
         })?.id ?? null;
 
       const activeIds = new Set(active.map((c) => c.id));
+      // Audio-track clips (music, voice-over, extracted audio).
+      syncPreviewAudio({
+        clips: state.clips,
+        tracks: state.tracks,
+        media: state.media,
+        playhead: ph,
+        playing: playing && !seekHoldRef.current,
+      });
       const h = seekHoldRef.current;
       if (h && (!playing || !activeIds.has(h.id) || now - h.since > 2000)) seekHoldRef.current = null;
       const blurKeep = new Set<string>();
@@ -1046,6 +1055,7 @@ export function PreviewPlayer() {
       cancelled = true;
       cancelAnimationFrame(raf);
       unsub();
+      stopPreviewAudio();
       for (const r of gradeRenderers.values()) r.dispose();
       gradeRenderers.clear();
     };

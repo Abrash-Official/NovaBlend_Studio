@@ -1,4 +1,6 @@
 import {
+  createFreezeClip,
+  extractMediaAudio,
   previewThumbPath,
   probeMedia,
   startBackgroundProxy,
@@ -10,10 +12,74 @@ function uid() {
   return `media_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-const MEDIA_EXT = /\.(mp4|mov|mkv|webm|avi|mp3|wav|aac|m4a|flac|ogg)$/i;
+/** Everything FFmpeg can read; the WebView plays a subset, the rest gets a preview copy. */
+export const VIDEO_EXTENSIONS = [
+  "mp4", "m4v", "mov", "qt", "mkv", "webm", "avi", "wmv", "asf", "flv", "f4v",
+  "mpg", "mpeg", "m2v", "mpe", "ts", "mts", "m2ts", "3gp", "3g2", "ogv", "vob",
+  "mxf", "divx", "dv", "rm", "rmvb", "hevc", "h264", "264", "265",
+];
+export const AUDIO_EXTENSIONS = [
+  "mp3", "wav", "aac", "m4a", "flac", "ogg", "oga", "opus", "weba", "wma", "aif",
+  "aiff", "aifc", "ac3", "eac3", "dts", "amr", "ape", "mka", "caf", "au", "snd",
+  "mp2", "mpa", "wv", "tta", "alac", "m4b", "ra",
+];
+export const IMAGE_EXTENSIONS = [
+  "jpg", "jpeg", "jfif", "pjpeg", "pjp", "png", "apng", "webp", "gif", "bmp", "dib",
+  "tif", "tiff", "avif", "heic", "heif", "ico", "tga", "dds", "psd", "exr", "hdr",
+  "jp2", "j2k", "jxl", "pbm", "pgm", "ppm", "pnm", "pcx", "sgi", "ras", "xbm",
+  "xpm", "qoi",
+];
+export const ALL_MEDIA_EXTENSIONS = [...VIDEO_EXTENSIONS, ...AUDIO_EXTENSIONS, ...IMAGE_EXTENSIONS];
+
+const extOf = (path: string) =>
+  (path.split(/[/\\]/).pop() || "").split(".").pop()?.toLowerCase() || "";
+export const isImagePath = (path: string) => IMAGE_EXTENSIONS.includes(extOf(path));
+const isAudioPath = (path: string) => AUDIO_EXTENSIONS.includes(extOf(path));
+
+/** Audio the WebView can play directly (others get an MP3 preview copy). */
+const WEB_AUDIO_EXT = ["mp3", "wav", "aac", "m4a", "flac", "ogg", "oga", "opus", "weba", "webm", "mp4", "m4b"];
+/** Video containers the WebView can open (others are checked, then proxied). */
+const WEB_VIDEO_CONTAINER = ["mp4", "m4v", "mov", "webm"];
 
 export function isMediaPath(path: string) {
-  return MEDIA_EXT.test(path);
+  return ALL_MEDIA_EXTENSIONS.includes(extOf(path));
+}
+
+/** Image -> still clip (same pipeline as Freeze frame: JPG still + short preview video). */
+async function importImage(path: string, name: string) {
+  const { addMedia, setStatus } = useEditorStore.getState();
+  setStatus(`Importing image: ${name}…`);
+  let width = 0;
+  let height = 0;
+  try {
+    const probe = await probeMedia(path);
+    width = probe.width;
+    height = probe.height;
+  } catch {
+    /* size falls back to the project size */
+  }
+  const st = useEditorStore.getState();
+  const still = await createFreezeClip({ path, time: 0, duration: 2, fps: st.fps || 30 });
+  addMedia({
+    id: uid(),
+    name,
+    path: still.videoPath,
+    previewPath: still.videoPath,
+    stillPath: still.stillPath,
+    thumbPath: still.stillPath,
+    duration: 5,
+    width: width || st.projectWidth,
+    height: height || st.projectHeight,
+    hasVideo: true,
+    hasAudio: false,
+    codec: "image",
+    fps: st.fps || 30,
+    readyState: "ready",
+    statusMessage: "Image · drag edge to set length",
+    progressPercent: 100,
+    proxyStatus: "native",
+  });
+  setStatus(`Ready: ${name}`);
 }
 
 function isHevc(codec: string) {
@@ -40,7 +106,7 @@ export async function importMediaFiles(paths: string[]) {
 
   const usable = paths.filter(isMediaPath);
   if (!usable.length) {
-    setStatus("Drop video or audio files (mp4, mov, mp3, wav…)");
+    setStatus("Unsupported file type — use a video, audio or image file");
     return;
   }
 
@@ -48,6 +114,10 @@ export async function importMediaFiles(paths: string[]) {
     const name = path.split(/[/\\]/).pop() || "media";
     const id = uid();
     try {
+      if (isImagePath(path)) {
+        await importImage(path, name);
+        continue;
+      }
       const probe = await probeMedia(path);
 
       // Instant Ready — editable on timeline immediately (CapCut-like)
@@ -74,11 +144,29 @@ export async function importMediaFiles(paths: string[]) {
       });
 
       if (!probe.hasVideo) {
+        if (isAudioPath(path) && !WEB_AUDIO_EXT.includes(extOf(path))) {
+          // e.g. WMA / AIFF / AC3 / AMR: preview plays an MP3 copy, export uses the original.
+          updateMedia(id, { statusMessage: "Preparing preview audio…" });
+          setStatus(`Preparing preview audio: ${name}…`);
+          try {
+            const mp3 = await extractMediaAudio({
+              path: probe.path,
+              inPoint: 0,
+              outPoint: probe.duration || 36000,
+            });
+            updateMedia(id, { previewPath: mp3, statusMessage: "Ready" });
+            useEditorStore.setState((s) => ({
+              clips: s.clips.map((c) => (c.mediaId === id ? { ...c, previewPath: mp3 } : c)),
+            }));
+          } catch (e) {
+            updateMedia(id, { statusMessage: `Preview audio failed: ${e}` });
+          }
+        }
         setStatus(`Ready: ${name}`);
         continue;
       }
 
-      if (isBrowserFriendly(probe.codec)) {
+      if (isBrowserFriendly(probe.codec) && WEB_VIDEO_CONTAINER.includes(extOf(path))) {
         updateMedia(id, {
           proxyStatus: "native",
           statusMessage: "Ready",
@@ -91,7 +179,7 @@ export async function importMediaFiles(paths: string[]) {
       // already on the timeline and editable while this runs. A slow first
       // read of a big file is NOT a failure: only a real decode error builds a
       // proxy (a full proxy re-encodes the whole video on the CPU).
-      if (isHevc(probe.codec) || !isBrowserFriendly(probe.codec)) {
+      {
         setStatus(`Checking hardware decode: ${name}…`);
         const check = await nativeDecodeCheck(probe.path, 8000);
         const nativeOk =

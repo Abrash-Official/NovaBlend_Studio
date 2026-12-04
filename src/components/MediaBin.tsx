@@ -54,6 +54,7 @@ export function MediaBin({ embedded = false }: { embedded?: boolean }) {
             item.thumbPath || (item.readyState === "ready" ? item.previewPath : "");
           const canProxy =
             item.hasVideo &&
+            !item.stillPath && // images / stills need no proxy
             item.proxyStatus !== "building" &&
             item.proxyStatus !== "full" &&
             item.readyState !== "error";

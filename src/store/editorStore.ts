@@ -980,6 +980,17 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       outPoint: media.duration,
       effects: DEFAULT_EFFECTS(),
     };
+    if (media.stillPath) {
+      // Image (or saved freeze): a still that can be stretched; 5 s by default.
+      const len = 5;
+      Object.assign(clip, {
+        duration: len,
+        outPoint: len,
+        hasAudio: false,
+        isStill: true,
+        stillPath: media.stillPath,
+      });
+    }
 
     set((s) => ({
       clips: [...s.clips, clip],

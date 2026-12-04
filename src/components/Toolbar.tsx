@@ -4,7 +4,13 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 import { useEditorStore } from "../store/editorStore";
 import { PreviewProgressEvent } from "../lib/api";
-import { importMediaFiles } from "../lib/importMediaFiles";
+import {
+  ALL_MEDIA_EXTENSIONS,
+  AUDIO_EXTENSIONS,
+  IMAGE_EXTENSIONS,
+  importMediaFiles,
+  VIDEO_EXTENSIONS,
+} from "../lib/importMediaFiles";
 import { saveCurrentProject } from "../lib/saveProject";
 import { OpenProjectDialog } from "./OpenProjectDialog";
 import { ShortcutsDialog } from "./ShortcutsDialog";
@@ -141,10 +147,11 @@ export function Toolbar() {
     const selected = await open({
       multiple: true,
       filters: [
-        {
-          name: "Media",
-          extensions: ["mp4", "mov", "mkv", "webm", "avi", "mp3", "wav", "aac", "m4a"],
-        },
+        { name: "All media", extensions: ALL_MEDIA_EXTENSIONS },
+        { name: "Video", extensions: VIDEO_EXTENSIONS },
+        { name: "Audio", extensions: AUDIO_EXTENSIONS },
+        { name: "Images", extensions: IMAGE_EXTENSIONS },
+        { name: "All files", extensions: ["*"] },
       ],
     });
     if (!selected) return;
