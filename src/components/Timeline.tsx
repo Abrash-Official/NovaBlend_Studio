@@ -110,10 +110,10 @@ function clipHeightForKind(kind: TrackKind): number {
     case "fx":
       return 26;
     case "audio":
-      return 44;
+      return 56;
     case "video":
     default:
-      return 64;
+      return 78;
   }
 }
 
@@ -1247,7 +1247,7 @@ export function Timeline() {
                   const kfTimes = collectKeyframeTimes(clip);
                   const innerW = Math.max(0, width - handleW * 2);
                   const filmH = showWave
-                    ? Math.max(22, Math.floor(clipH * 0.62))
+                    ? Math.max(22, Math.floor(clipH * 0.56))
                     : clipH;
                   // Video: picture fade (transitions) when set, else audio fade.
                   const fadeInField: "fadeIn" | "audioFadeIn" =
@@ -1369,16 +1369,17 @@ export function Timeline() {
                             )}
 
                           {showWave && clip.trackKind === "video" && (
-                            <div className="tl-wave-overlay">
+                            <div
+                              className="tl-wave-overlay"
+                              style={{ height: Math.max(14, clipH - filmH) }}
+                            >
                               <ClipWaveform
                                 path={wavePath}
                                 width={innerW}
-                                height={Math.max(
-                                  14,
-                                  Math.floor(clipH * 0.38),
-                                )}
+                                height={Math.max(14, clipH - filmH)}
                                 mode="overlay"
-                                color="rgba(255,255,255,0.88)"
+                                color="rgba(110, 182, 255, 0.95)"
+                                peakColor="rgba(255, 138, 64, 0.95)"
                                 inPoint={clip.inPoint}
                                 outPoint={clip.outPoint}
                                 mediaDuration={mediaDur}

@@ -23,35 +23,49 @@ type Props = {
   zoom?: number;
 };
 
-type Chunk = { start: number; peaks: Float32Array };
+type Chunk = { start: number; dur: number; peaks: Float32Array };
 
-/** CapCut-style dense bars across the visible window (~2.2px each). */
+/** Spacing of the CapCut-style bars, in CSS px. */
+const BAR_PITCH = 2.6;
+/** Quietest level drawn (dB below full scale); 0 dB fills the height. */
+const FLOOR_DB = 60;
+
+/** Loudest level inside each bar's time slice (no peaks skipped). */
 function densePeaks(
   chunks: Chunk[],
   mediaStart: number,
   mediaEnd: number,
   barCount: number,
-): Float32Array {
-  const out = new Float32Array(barCount);
+): { peaks: Float32Array; known: Uint8Array } {
+  const peaks = new Float32Array(barCount);
+  const known = new Uint8Array(barCount);
   const span = Math.max(0.05, mediaEnd - mediaStart);
-  const sorted = [...chunks].sort((a, b) => a.start - b.start);
-  for (let i = 0; i < barCount; i++) {
-    const t = mediaStart + ((i + 0.5) / barCount) * span;
-    let peak = 0.06;
-    for (const c of sorted) {
-      if (t >= c.start && t < c.start + WAVE_WINDOW_SEC && c.peaks.length) {
-        const u = (t - c.start) / WAVE_WINDOW_SEC;
-        const idx = Math.min(
-          c.peaks.length - 1,
-          Math.max(0, Math.floor(u * c.peaks.length)),
-        );
-        peak = Math.max(0.04, c.peaks[idx]);
-        break;
-      }
+  for (const c of chunks) {
+    const n = c.peaks.length;
+    if (!n) continue;
+    const per = Math.min(WAVE_WINDOW_SEC, c.dur) / n;
+    for (let i = 0; i < barCount; i++) {
+      const t0 = mediaStart + (i / barCount) * span;
+      const t1 = mediaStart + ((i + 1) / barCount) * span;
+      if (t1 <= c.start || t0 >= c.start + Math.min(WAVE_WINDOW_SEC, c.dur)) continue;
+      let a = Math.floor((t0 - c.start) / per);
+      let b = Math.ceil((t1 - c.start) / per);
+      a = Math.max(0, Math.min(n - 1, a));
+      b = Math.max(a + 1, Math.min(n, b));
+      let m = peaks[i];
+      for (let j = a; j < b; j++) if (c.peaks[j] > m) m = c.peaks[j];
+      peaks[i] = m;
+      known[i] = 1;
     }
-    out[i] = peak;
   }
-  return out;
+  return { peaks, known };
+}
+
+/** 0..1 bar height for a linear level, on a dB scale like CapCut. */
+function levelToHeight(level: number) {
+  if (level <= 0.00001) return 0;
+  const db = 20 * Math.log10(level);
+  return Math.max(0, Math.min(1, (db + FLOOR_DB) / FLOOR_DB));
 }
 
 export function ClipWaveform({
@@ -84,9 +98,13 @@ export function ClipWaveform({
     const drawW = Math.min(width, Math.max(120, viewportWidth + 80));
     const mediaStart = inPoint + localStart / Math.max(0.05, zoom);
     const mediaEnd = inPoint + localEnd / Math.max(0.05, zoom);
+    const z = Math.max(0.05, zoom);
     return {
       localStart,
       drawW,
+      // Exact media time at the canvas' left / right edge (for drawing).
+      drawT0: inPoint + localStart / z,
+      drawT1: inPoint + (localStart + drawW) / z,
       mediaStart: Math.max(inPoint, Math.min(out, mediaStart) - 0.5),
       mediaEnd: Math.max(inPoint, Math.min(out, mediaEnd) + 0.5),
     };
@@ -124,11 +142,10 @@ export function ClipWaveform({
     if (!starts.length) starts.push(Math.max(inPoint, view.mediaStart));
     const limited = starts.slice(0, 3);
 
-    // More buckets for denser CapCut look in each FFmpeg window
-    const buckets = Math.max(
-      WAVE_BUCKETS_PER_WINDOW,
-      Math.min(400, Math.round((win * zoom) / 2.2)),
-    );
+    // At least one bucket per drawn bar; power of two so small zoom changes
+    // reuse the cached peaks.
+    const want = Math.max(WAVE_BUCKETS_PER_WINDOW, Math.round((win * zoom) / BAR_PITCH));
+    const buckets = Math.min(4096, 2 ** Math.ceil(Math.log2(want)));
 
     void (async () => {
       for (const start of limited) {
@@ -139,7 +156,7 @@ export function ClipWaveform({
           if (cancelled) return;
           setChunks((prev) => {
             const next = prev.filter((c) => Math.abs(c.start - start) > 0.01);
-            next.push({ start, peaks });
+            next.push({ start, dur, peaks });
             return next;
           });
         } catch {
@@ -166,62 +183,42 @@ export function ClipWaveform({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, view.drawW, height);
 
-    const barCount = Math.max(
-      32,
-      Math.min(520, Math.round(view.drawW / 2.2)),
-    );
-    const peaks = densePeaks(
-      chunks,
-      view.mediaStart,
-      view.mediaEnd,
-      barCount,
-    );
-    const volScale = Math.max(0.05, Math.min(2.2, amplitude));
-    const gap = 0.55;
-    const barW = Math.max(1.15, view.drawW / barCount - gap);
-    const mid = height / 2;
-    let hasReal = chunks.some((c) => c.peaks.length > 0);
+    const barCount = Math.max(32, Math.min(1600, Math.round(view.drawW / BAR_PITCH)));
+    const { peaks, known } = densePeaks(chunks, view.drawT0, view.drawT1, barCount);
+    const vol = Math.max(0, amplitude);
+    const pitch = view.drawW / barCount;
+    const barW = Math.max(1, pitch - 0.7);
+    const hasReal = known.some((k) => k === 1);
 
     if (!hasReal) {
       ctx.globalAlpha = 0.35;
-      ctx.strokeStyle = mode === "overlay" ? "rgba(255,255,255,0.35)" : color;
+      ctx.strokeStyle = color;
       ctx.beginPath();
-      ctx.moveTo(0, height * 0.72);
-      ctx.lineTo(view.drawW, height * 0.72);
+      ctx.moveTo(0, height - 1.5);
+      ctx.lineTo(view.drawW, height - 1.5);
       ctx.stroke();
       ctx.globalAlpha = 1;
       return;
     }
 
-    if (mode === "fill") {
-      // CapCut: mountains growing UP from the bottom
-      const maxH = height * 0.94;
-      const tipH = Math.max(1.5, height * 0.1);
-      for (let i = 0; i < barCount; i++) {
-        const amp = Math.max(0.05, Math.min(1.25, peaks[i] * volScale));
-        const h = Math.max(2, Math.min(maxH, amp * maxH));
-        const x = (i / barCount) * view.drawW + gap / 2;
-        const y = height - h;
-        ctx.globalAlpha = 0.78 + Math.min(1, amp) * 0.22;
-        ctx.fillStyle = color;
-        ctx.fillRect(x, y, barW, h);
-        if (amp > 0.55) {
-          ctx.globalAlpha = 0.5 + Math.min(1, (amp - 0.55) / 0.45) * 0.45;
-          ctx.fillStyle = peakColor;
-          ctx.fillRect(x, y, barW, Math.min(tipH, h * 0.22));
-        }
-      }
-    } else {
-      // Overlay on video: mirrored bars through center
-      const maxH = height * 0.9;
-      for (let i = 0; i < barCount; i++) {
-        const amp = Math.max(0.05, peaks[i] * volScale);
-        const h = Math.min(maxH, amp * maxH);
-        const x = (i / barCount) * view.drawW;
-        ctx.globalAlpha = 0.28 + Math.min(1, amp) * 0.55;
-        ctx.fillStyle = color;
-        ctx.fillRect(x, mid - h / 2, Math.max(1, barW), Math.max(1, h));
-      }
+    // Bars grow UP from the bottom (CapCut). Height = loudness in dB after the
+    // clip volume; parts pushed past 0 dB (would clip) get an orange tip.
+    const maxH = height - 2;
+    const tipH = Math.max(1.5, Math.min(3, height * 0.08));
+    ctx.fillStyle = color;
+    ctx.globalAlpha = mode === "overlay" ? 0.92 : 0.95;
+    const hot: number[] = [];
+    for (let i = 0; i < barCount; i++) {
+      if (!known[i]) continue;
+      const level = peaks[i] * vol;
+      const h = Math.max(1, levelToHeight(level) * maxH);
+      const x = i * pitch;
+      ctx.fillRect(x, height - h, barW, h);
+      if (level > 1) hot.push(x);
+    }
+    if (hot.length) {
+      ctx.fillStyle = peakColor;
+      for (const x of hot) ctx.fillRect(x, height - maxH, barW, tipH);
     }
     ctx.globalAlpha = 1;
   }, [

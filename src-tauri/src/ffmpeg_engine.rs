@@ -1122,7 +1122,7 @@ fn audio_filters(fx: &ClipEffects) -> Vec<String> {
     if fx.reverse {
         filters.push("areverse".into());
     }
-    let vol = fx.volume.clamp(0.0, 4.0); // up to +12 dB
+    let vol = fx.volume.clamp(0.0, 10.0); // up to +20 dB
     if (vol - 1.0).abs() > 0.01 {
         filters.push(format!("volume={vol}"));
     }
@@ -3199,6 +3199,8 @@ fn wave_cache_key(path: &str, start: f64, duration: f64, buckets: usize) -> Stri
     ((start * 100.0) as i64).hash(&mut h);
     ((duration * 100.0) as i64).hash(&mut h);
     buckets.hash(&mut h);
+    // v2: absolute peaks (v1 was normalised per window).
+    "wave-v2-abs".hash(&mut h);
     format!("{:x}", h.finish())
 }
 
@@ -3229,7 +3231,7 @@ pub fn get_waveform_window(
     duration_sec: f64,
     buckets: usize,
 ) -> Result<Vec<f32>, String> {
-    let buckets = buckets.clamp(8, 512);
+    let buckets = buckets.clamp(8, 4096);
     let start = start_sec.max(0.0);
     let duration = duration_sec.max(0.05).min(120.0);
     let key = wave_cache_key(path, start, duration, buckets);
@@ -3294,10 +3296,8 @@ pub fn get_waveform_window(
             }
             peaks[i] = peak;
         }
-        let max = peaks.iter().cloned().fold(0.0001f32, f32::max);
-        for p in &mut peaks {
-            *p = (*p / max).clamp(0.0, 1.0);
-        }
+        // Absolute levels (0..1 of full scale): the timeline draws them on a
+        // dB scale, so loud/quiet parts and the clip volume stay comparable.
         Ok(peaks)
     })?;
 

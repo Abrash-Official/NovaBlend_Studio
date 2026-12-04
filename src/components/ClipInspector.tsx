@@ -11,19 +11,13 @@ import {
   keyframesFor,
 } from "../types/editor";
 import { NumberSlider } from "./ui/NumberSlider";
-import { VOLUME_MAX } from "../lib/audioEngine";
+import { VolumeSlider } from "./ui/VolumeSlider";
 import { KeyframeButton } from "./ui/KeyframeButton";
 import { IconAudio, IconCopy, IconTrash } from "./Icons";
 import { AdjustPanel } from "./adjust/AdjustPanel";
 import { AnimationPanel } from "./AnimationPanel";
 
 type TabId = "video" | "audio" | "speed" | "animation" | "color" | "mask";
-
-function volumeToDb(v: number) {
-  if (v <= 0.001) return "-∞";
-  const db = 20 * Math.log10(v);
-  return `${db >= 0 ? "+" : ""}${db.toFixed(1)}`;
-}
 
 export function ClipInspector({
   clip,
@@ -493,22 +487,8 @@ export function ClipInspector({
             )}
             {clip.hasAudio && (
               <>
-                <NumberSlider
-                  label="Volume"
-                  min={0}
-                  max={VOLUME_MAX}
-                  step={0.01}
+                <VolumeSlider
                   value={fx.volume ?? 1}
-                  format={(v) => volumeToDb(v)}
-                  parse={(raw) => {
-                    const cleaned = raw.replace(/[^\d.\-+eE]/g, "").trim();
-                    if (cleaned === "" || cleaned === "-∞" || cleaned === "-Inf")
-                      return 0;
-                    const n = Number(cleaned);
-                    if (!Number.isFinite(n)) return null;
-                    return Math.pow(10, n / 20);
-                  }}
-                  suffix="dB"
                   onChange={(volume) => updateSelectedEffects({ volume })}
                 />
                 <button

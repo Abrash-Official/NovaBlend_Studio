@@ -210,8 +210,8 @@ export async function syncMediaAudio(args: {
   }
 }
 
-/** Max clip volume (linear): 4 = +12 dB. */
-export const VOLUME_MAX = 4;
+/** Max clip volume (linear): 10 = +20 dB (same as CapCut). */
+export const VOLUME_MAX = 10;
 
 const boostGraphs = new WeakMap<HTMLMediaElement, GainNode>();
 

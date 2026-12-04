@@ -2,16 +2,10 @@ import { useRef, useState } from "react";
 import { useEditorStore } from "../store/editorStore";
 import { DEFAULT_EFFECTS, TimelineClip } from "../types/editor";
 import { NumberSlider } from "./ui/NumberSlider";
-import { VOLUME_MAX } from "../lib/audioEngine";
+import { VolumeSlider } from "./ui/VolumeSlider";
 import { IconCopy, IconTrash } from "./Icons";
 
 type TabId = "basic" | "speed";
-
-function volumeToDb(v: number) {
-  if (v <= 0.001) return "-∞";
-  const db = 20 * Math.log10(v);
-  return `${db >= 0 ? "+" : ""}${db.toFixed(1)}`;
-}
 
 export function AudioInspector({
   clip,
@@ -100,21 +94,8 @@ export function AudioInspector({
             <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
               Audio Adjustments
             </div>
-            <NumberSlider
-              label="Volume"
-              min={0}
-              max={VOLUME_MAX}
-              step={0.01}
+            <VolumeSlider
               value={fx.volume ?? 1}
-              format={(v) => volumeToDb(v)}
-              parse={(raw) => {
-                const cleaned = raw.replace(/[^\d.\-+eE]/g, "").trim();
-                if (cleaned === "" || cleaned === "-∞") return 0;
-                const n = Number(cleaned);
-                if (!Number.isFinite(n)) return null;
-                return Math.pow(10, n / 20);
-              }}
-              suffix="dB"
               onChange={(volume) => setFx({ volume })}
             />
             <button
