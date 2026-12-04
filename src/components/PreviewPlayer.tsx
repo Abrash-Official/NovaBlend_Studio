@@ -228,7 +228,7 @@ export function PreviewPlayer() {
   } = useEditorStore();
 
   const tracks = useEditorStore((s) => s.tracks);
-  const aspectOrder = ["16:9", "9:16", "1:1", "4:5", "21:9"] as const;
+  const aspectOrder = ["16:9", "9:16", "1:1", "4:5", "3:4", "2:3", "4:3", "21:9"] as const;
 
   const activeVideoClips = useMemo(
     () =>

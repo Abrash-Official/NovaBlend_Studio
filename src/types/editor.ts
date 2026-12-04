@@ -4,7 +4,7 @@ import { lookCss, lookOps } from "../lib/lookFilter";
 
 export type TrackKind = "video" | "audio" | "text" | "fx";
 
-export type AspectRatioId = "16:9" | "9:16" | "1:1" | "4:5" | "21:9";
+export type AspectRatioId = "16:9" | "9:16" | "1:1" | "4:5" | "3:4" | "2:3" | "4:3" | "21:9";
 
 export type MediaReadyState = "processing" | "ready" | "error";
 
@@ -592,6 +592,9 @@ export const ASPECT_PRESETS: Record<
   "9:16": { label: "9:16 Vertical", width: 1080, height: 1920 },
   "1:1": { label: "1:1 Square", width: 1080, height: 1080 },
   "4:5": { label: "4:5 Portrait", width: 1080, height: 1350 },
+  "3:4": { label: "3:4 Portrait", width: 1080, height: 1440 },
+  "2:3": { label: "2:3 Tall", width: 1080, height: 1620 },
+  "4:3": { label: "4:3 Classic", width: 1440, height: 1080 },
   "21:9": { label: "21:9 Ultrawide", width: 2560, height: 1080 },
 };
 

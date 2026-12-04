@@ -29,29 +29,25 @@ import {
   IconTrash,
 } from "./Icons";
 import { WindowChrome } from "./WindowChrome";
+import { PLATFORM_PRESETS, PlatformId, PlatformLogo, RatioShape } from "./PlatformLogos";
 import { confirmDialog } from "./ui/ConfirmDialog";
 
-const HOME_ASPECTS: AspectRatioId[] = ["16:9", "9:16", "1:1", "21:9"];
+const HOME_ASPECTS: AspectRatioId[] = ["16:9", "9:16", "1:1", "4:5", "3:4", "2:3", "4:3", "21:9"];
 
 const ASPECT_HINT: Record<AspectRatioId, string> = {
   "16:9": "YouTube / Widescreen",
   "9:16": "TikTok / Reels / Shorts",
   "1:1": "Square / Feed",
   "4:5": "Portrait feed",
+  "3:4": "Portrait post",
+  "2:3": "Tall pin / poster",
+  "4:3": "Classic TV / Slides",
   "21:9": "Ultrawide / Cinema",
 };
 
 function nextDefaultName(existing: ProjectListItem[]) {
   const n = existing.length + 1;
   return `Project ${String(n).padStart(2, "0")}`;
-}
-
-function aspectRatioCss(aspect: string) {
-  if (aspect === "9:16") return "9 / 16";
-  if (aspect === "1:1") return "1 / 1";
-  if (aspect === "21:9") return "21 / 9";
-  if (aspect === "4:5") return "4 / 5";
-  return "16 / 9";
 }
 
 function isImageCover(path?: string) {
@@ -72,7 +68,7 @@ function ProjectCover({
   const showVideo = src && !isImageCover(coverPath);
 
   return (
-    <div className="home-thumb" style={{ aspectRatio: aspectRatioCss(aspect) }}>
+    <div className="home-thumb">
       {src && !showVideo && (
         <img
           src={src}
@@ -262,6 +258,7 @@ export function HomeScreen() {
   const [projects, setProjects] = useState<ProjectListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [aspect, setAspect] = useState<AspectRatioId>("16:9");
+  const [platform, setPlatform] = useState<PlatformId | null>("youtube");
   const [projectName, setProjectName] = useState("Project 01");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
@@ -477,15 +474,51 @@ export function HomeScreen() {
                   <button
                     key={id}
                     type="button"
+                    title={ASPECT_HINT[id]}
                     className={`home-aspect${aspect === id ? " active" : ""}`}
-                    onClick={() => setAspect(id)}
+                    onClick={() => {
+                      setAspect(id);
+                      setPlatform(null);
+                    }}
                   >
+                    <RatioShape aspect={id} size={16} />
                     {id}
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div className="home-field">
+              <label className="field-label">Platforms</label>
+              <div className="home-platforms">
+                {PLATFORM_PRESETS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    title={`${p.label} · ${p.aspect}`}
+                    className={`home-platform${platform === p.id ? " active" : ""}`}
+                    onClick={() => {
+                      setAspect(p.aspect);
+                      setPlatform(p.id);
+                    }}
+                  >
+                    <PlatformLogo id={p.id} size={20} />
+                    <span className="home-platform-text">
+                      <span className="home-platform-name">{p.label}</span>
+                      <span className="home-platform-ratio">{p.aspect}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
               <div className="mt-2 text-[11px] text-[var(--muted)]">
-                Preset: <span className="text-[var(--text)]">{ASPECT_HINT[aspect]}</span>
+                Preset:{" "}
+                <span className="text-[var(--text)]">
+                  {platform
+                    ? PLATFORM_PRESETS.find((p) => p.id === platform)?.label
+                    : ASPECT_HINT[aspect]}
+                </span>
+                {" · "}
+                {aspect}
                 {" · "}
                 {ASPECT_PRESETS[aspect].width}×{ASPECT_PRESETS[aspect].height}
               </div>
