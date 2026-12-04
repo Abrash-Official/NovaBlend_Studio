@@ -557,7 +557,10 @@ export function Timeline() {
     return Math.max(0, Math.min(duration, x / zoom));
   }
 
-  function scrubPlayheadToClientX(clientX: number) {
+  /** Ruler scrub: a click seeks without pausing; a drag pauses until release. */
+  const scrubRef = useRef<{ wasPlaying: boolean; startX: number; dragging: boolean } | null>(null);
+
+  function scrubPlayheadToClientX(clientX: number, pause = true) {
     const state = useEditorStore.getState();
     let t = timeFromClientX(clientX);
     if (state.magnetEnabled) {
@@ -569,7 +572,7 @@ export function Timeline() {
         threshold,
       });
     }
-    setPlaying(false);
+    if (pause) setPlaying(false);
     setPlayhead(t);
   }
 
@@ -577,16 +580,31 @@ export function Timeline() {
     e.preventDefault();
     e.stopPropagation();
     setMenu(null);
+    scrubRef.current = {
+      wasPlaying: useEditorStore.getState().isPlaying,
+      startX: e.clientX,
+      dragging: false,
+    };
     setScrubbing(true);
-    scrubPlayheadToClientX(e.clientX);
+    scrubPlayheadToClientX(e.clientX, false);
   }
 
   useEffect(() => {
     if (!scrubbing) return;
     const onMove = (e: MouseEvent) => {
+      const sc = scrubRef.current;
+      if (sc && !sc.dragging) {
+        if (Math.abs(e.clientX - sc.startX) < 3) return;
+        sc.dragging = true;
+      }
       scrubPlayheadToClientX(e.clientX);
     };
-    const onUp = () => setScrubbing(false);
+    const onUp = () => {
+      const sc = scrubRef.current;
+      scrubRef.current = null;
+      setScrubbing(false);
+      if (sc?.dragging && sc.wasPlaying) setPlaying(true);
+    };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     return () => {

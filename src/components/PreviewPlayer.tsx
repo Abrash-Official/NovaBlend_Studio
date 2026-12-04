@@ -187,6 +187,12 @@ export function PreviewPlayer() {
   const videoLayerRef = useRef<HTMLDivElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const videoRefs = useRef<Map<string, HTMLVideoElement>>(new Map());
+  /**
+   * Set while a video re-seeks during playback (after a jump, or when it fell
+   * behind). The clock waits for the seek instead of running ahead, otherwise
+   * the video lands behind the clock, seeks again, and never catches up.
+   */
+  const seekHoldRef = useRef<{ id: string; since: number } | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [frameSize, setFrameSize] = useState({ w: 0, h: 0 });
   const [textDrag, setTextDrag] = useState<TextDrag | null>(null);
@@ -276,13 +282,21 @@ export function PreviewPlayer() {
     let last = performance.now();
     let lastStore = 0;
     let t = useEditorStore.getState().playhead;
+    // Last value this loop wrote to the store: any other value means someone
+    // seeked (ruler click, keyframe jump…) while playing — continue from there.
+    let written = t;
     setLivePlayhead(t);
     const tick = (now: number) => {
       const dt = Math.min(0.08, (now - last) / 1000);
       last = now;
       const state = useEditorStore.getState();
       const end = contentEnd();
-      t = t + dt;
+      if (state.playhead !== written) {
+        t = state.playhead;
+        written = t;
+        lastStore = now;
+      }
+      if (!seekHoldRef.current) t = t + dt;
       if (t >= end) {
         state.setPlaying(false);
         state.setPlayhead(end - 0.01);
@@ -292,6 +306,7 @@ export function PreviewPlayer() {
       setLivePlayhead(t);
       if (now - lastStore > 200) {
         lastStore = now;
+        written = t;
         useEditorStore.setState({ playhead: t });
       }
       raf = requestAnimationFrame(tick);
@@ -589,6 +604,8 @@ export function PreviewPlayer() {
         })?.id ?? null;
 
       const activeIds = new Set(active.map((c) => c.id));
+      const h = seekHoldRef.current;
+      if (h && (!playing || !activeIds.has(h.id) || now - h.since > 2000)) seekHoldRef.current = null;
       const blurKeep = new Set<string>();
       const vignetteKeep = new Set<string>();
       const drawn: DrawnRect[] = [];
@@ -721,11 +738,19 @@ export function PreviewPlayer() {
         if (!video.seeking && video.readyState >= 1 && drift > driftLimit) {
           try {
             video.currentTime = local;
+            if (playing && !isStillClip(clip)) seekHoldRef.current = { id: clip.id, since: now };
           } catch {
             /* ignore */
           }
         }
-        if (isStillClip(clip) || !playing) {
+        const hold = seekHoldRef.current;
+        if (hold && hold.id === clip.id) {
+          // Release once the frame at the target is decoded (or after 2 s).
+          if ((!video.seeking && video.readyState >= 2) || now - hold.since > 2000) {
+            seekHoldRef.current = null;
+          }
+        }
+        if (isStillClip(clip) || !playing || seekHoldRef.current) {
           if (!video.paused) video.pause();
         } else if (video.paused) {
           void video.play().catch(() => undefined);
@@ -755,7 +780,7 @@ export function PreviewPlayer() {
           if (
             !blur.seeking &&
             blur.readyState >= 1 &&
-            Math.abs((blur.currentTime || 0) - local) > driftLimit
+            Math.abs((blur.currentTime || 0) - local) > (playing ? 0.6 : driftLimit)
           ) {
             try {
               blur.currentTime = local;
@@ -763,7 +788,7 @@ export function PreviewPlayer() {
               /* ignore */
             }
           }
-          if (isStillClip(clip) || !playing) {
+          if (isStillClip(clip) || !playing || seekHoldRef.current) {
             if (!blur.paused) blur.pause();
           } else if (blur.paused) {
             void blur.play().catch(() => undefined);
