@@ -148,7 +148,7 @@ export function ClipInspector({
         progressPercent: 100,
       });
       const audioTrack = tracks.find((t) => t.kind === "audio")?.index ?? 3;
-      addClipFromMedia(id, audioTrack);
+      addClipFromMedia(id, audioTrack, videoStart);
 
       // Align extracted clip to the video, mute/detach audio from V1
       const state = useEditorStore.getState();

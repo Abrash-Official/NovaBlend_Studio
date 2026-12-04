@@ -403,7 +403,8 @@ interface EditorState {
   addMedia: (item: MediaItem) => void;
   updateMedia: (id: string, patch: Partial<MediaItem>) => void;
   removeMedia: (id: string) => void;
-  addClipFromMedia: (mediaId: string, trackIndex?: number) => void;
+  /** Adds media at the playhead (or `startAt`) on the first free track of its kind; makes a new track if all are busy there. */
+  addClipFromMedia: (mediaId: string, trackIndex?: number, startAt?: number) => void;
   addTextClip: (textPatch?: Partial<TextStyle>) => void;
   /** Add a filter/effect block on the FX track. Without `at`: at the playhead (or replace the selected FX block). */
   addFxClip: (effectId: string, at?: { start: number; duration?: number }) => void;
@@ -944,7 +945,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       };
     }),
 
-  addClipFromMedia: (mediaId, trackIndex) => {
+  addClipFromMedia: (mediaId, trackIndex, startAt) => {
     const media = get().media.find((m) => m.id === mediaId);
     if (!media) return;
     // Instant import: allow timeline edit while proxy builds in background
@@ -952,18 +953,36 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       set({ status: `Cannot add “${media.name}” — preview failed.` });
       return;
     }
-    const tracks = get().tracks;
-    const preferred =
-      trackIndex ??
-      (media.hasVideo
-        ? tracks.find((t) => t.kind === "video")?.index ?? 0
-        : tracks.find((t) => t.kind === "audio")?.index ?? 2);
-    const track = tracks.find((t) => t.index === preferred) ?? tracks[0];
-    const sameTrack = get().clips.filter((c) => c.trackIndex === track.index);
-    const start = sameTrack.reduce(
-      (max, c) => Math.max(max, c.start + c.duration),
-      0,
-    );
+    const kind: Track["kind"] = media.hasVideo ? "video" : "audio";
+    const start = Math.max(0, startAt ?? get().playhead);
+    const len = media.stillPath ? 5 : media.duration;
+    const isFree = (index: number) =>
+      !get().clips.some(
+        (c) =>
+          c.trackIndex === index &&
+          c.start < start + len - 1e-6 &&
+          c.start + c.duration > start + 1e-6,
+      );
+    // Requested / main track first, then the other tracks of this kind.
+    const sameKind = get()
+      .tracks.filter((t) => t.kind === kind && !t.locked)
+      .sort((a, b) => (kind === "video" ? b.index - a.index : a.index - b.index));
+    const preferred = get().tracks.find((t) => t.index === trackIndex && t.kind === kind && !t.locked);
+    const candidates = preferred ? [preferred, ...sameKind.filter((t) => t !== preferred)] : sameKind;
+    let targetIndex = candidates.find((t) => isFree(t.index))?.index;
+    if (targetIndex === undefined && !candidates.length && get().tracks.some((t) => t.kind === kind)) {
+      set({ status: `All ${kind} tracks are locked` });
+      return;
+    }
+    get().pushHistory(); // one undo removes the clip (and a track made for it)
+    if (targetIndex === undefined) {
+      // Busy at the playhead (e.g. a long video): new layer — video/images on
+      // top (overlay), audio underneath.
+      const all = get().tracks.filter((t) => t.kind === kind).map((t) => t.index);
+      const anchor = all.length ? (kind === "video" ? Math.min(...all) : Math.max(...all)) : 0;
+      targetIndex = get().insertTrackRelative(kind, anchor, kind === "video" ? "above" : "below");
+    }
+    const track = get().tracks.find((t) => t.index === targetIndex) ?? get().tracks[0];
 
     const clip: TimelineClip = {
       id: uid("clip"),
@@ -992,10 +1011,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       });
     }
 
+    const mm = Math.floor(start / 60);
+    const ss = (start - mm * 60).toFixed(1).padStart(4, "0");
     set((s) => ({
       clips: [...s.clips, clip],
       selectedClipId: clip.id,
-      status: `Added ${media.name} to timeline`,
+      status: `Added ${media.name} at ${mm}:${ss} on ${track.name}`,
       dirty: true,
     }));
   },
