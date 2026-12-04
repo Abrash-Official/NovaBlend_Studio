@@ -71,7 +71,6 @@ export function useEditorHotkeys(enabled: boolean) {
         e.preventDefault();
         const next = !s.magnetEnabled;
         s.setMagnetEnabled(next);
-        s.setStatus(next ? "Magnet on" : "Magnet off");
         return;
       }
 

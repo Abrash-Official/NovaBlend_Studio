@@ -1031,7 +1031,7 @@ export function Timeline() {
           <button
             type="button"
             className={`tl-tool ${magnetEnabled ? "on" : ""}`}
-            title="Auto magnet / snap (P)"
+            title={`Magnet ${magnetEnabled ? "ON" : "OFF"} (P) — snapping on the timeline, the preview and all sliders`}
             onClick={() => setMagnetEnabled(!magnetEnabled)}
           >
             <IconMagnet size={14} />

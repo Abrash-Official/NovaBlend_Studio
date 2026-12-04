@@ -483,6 +483,23 @@ interface EditorState {
   bumpProcessing: (delta: number) => void;
 }
 
+/** The magnet button is global (timeline, preview, sliders) and remembered. */
+const MAGNET_KEY = "novablend.magnet";
+function loadMagnetPref(): boolean {
+  try {
+    return localStorage.getItem(MAGNET_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+function saveMagnetPref(v: boolean) {
+  try {
+    localStorage.setItem(MAGNET_KEY, v ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+}
+
 function cloneHistory(s: {
   clips: TimelineClip[];
   tracks: Track[];
@@ -524,7 +541,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   layoutRightWidth: LAYOUT_DEFAULTS.rightWidth,
   layoutTimelineHeight: LAYOUT_DEFAULTS.timelineHeight,
   lastAutoSavedAt: null,
-  magnetEnabled: true,
+  magnetEnabled: loadMagnetPref(),
   cropEditing: false,
   boardPanMode: false,
   past: [],
@@ -535,7 +552,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   clipboardClip: null,
 
   setView: (v) => set({ view: v }),
-  setMagnetEnabled: (v) => set({ magnetEnabled: v }),
+  setMagnetEnabled: (v) => {
+    saveMagnetPref(v);
+    set({ magnetEnabled: v, status: v ? "Magnet on — snapping everywhere" : "Magnet off — no snapping anywhere" });
+  },
 
   copySelectedClip: () => {
     const s = get();
@@ -1856,7 +1876,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       timelineTabs: [{ id: "tl_1", name: "Timeline 01" }],
       activeTimelineId: "tl_1",
       timelineBundles: {},
-      magnetEnabled: true,
     });
   },
 
@@ -1905,7 +1924,6 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         : [{ id: "tl_1", name: "Timeline 01" }],
       activeTimelineId: snap.activeTimelineId || "tl_1",
       timelineBundles: snap.timelineBundles || {},
-      magnetEnabled: true,
     });
   },
 

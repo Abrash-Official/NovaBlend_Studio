@@ -4259,3 +4259,28 @@ body.lib-dragging * {
 .home-platform.active .home-platform-ratio {
   color: color-mix(in srgb, #fff 70%, transparent);
 }
+
+/* —— Preview magnet guides —— */
+.snap-guides {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+}
+.snap-guide {
+  position: absolute;
+  background: #22d3ee;
+  box-shadow: 0 0 3px rgba(34, 211, 238, 0.8);
+}
+.snap-guide.v {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  transform: translateX(-0.5px);
+}
+.snap-guide.h {
+  left: 0;
+  right: 0;
+  height: 1px;
+  transform: translateY(-0.5px);
+}

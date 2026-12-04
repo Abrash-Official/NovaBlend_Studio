@@ -1,3 +1,5 @@
+import { useEditorStore } from "../store/editorStore";
+
 /**
  * Slider "magnet": while dragging, a value close to the default snaps onto it,
  * so editors can find the neutral point (0, 100 %, 1×…) without hunting.
@@ -8,6 +10,7 @@
 const SNAP_FRACTION = 0.03;
 
 export function snapToDefault(v: number, def: number | undefined, min: number, max: number): number {
+  if (!useEditorStore.getState().magnetEnabled) return v; // global magnet button
   if (def === undefined || !Number.isFinite(def) || def < min || def > max) return v;
   return Math.abs(v - def) <= (max - min) * SNAP_FRACTION ? def : v;
 }

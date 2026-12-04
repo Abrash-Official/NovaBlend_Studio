@@ -44,7 +44,43 @@ type VideoDrag = {
   originY: number;
   startPosX: number;
   startPosY: number;
+  snap: SnapCtx | null;
 };
+
+/**
+ * Magnet for dragging on the preview: the dragged item's edges / center
+ * snap to the frame's edges / center and to other visible items (fractions
+ * of the frame). Alt while dragging = no snapping.
+ */
+type SnapCtx = { l: number; t: number; w: number; h: number; xs: number[]; ys: number[] };
+type SnapGuides = { v: number[]; h: number[] };
+const SNAP_PX = 8;
+
+function snapAxis(start: number, size: number, delta: number, targets: number[], thr: number) {
+  const pos = start + delta;
+  let best: { d: number; t: number } | null = null;
+  for (const p of [pos, pos + size / 2, pos + size]) {
+    for (const t of targets) {
+      const d = t - p;
+      if (Math.abs(d) <= thr && (!best || Math.abs(d) < Math.abs(best.d))) best = { d, t };
+    }
+  }
+  return best ? { delta: delta + best.d, guide: best.t } : { delta, guide: null as number | null };
+}
+
+/** Snap a move of (dx, dy) frame fractions; returns the snapped move + guide lines. */
+function snapMove(ctx: SnapCtx, dx: number, dy: number, thrX: number, thrY: number) {
+  const sx = snapAxis(ctx.l, ctx.w, dx, ctx.xs, thrX);
+  const sy = snapAxis(ctx.t, ctx.h, dy, ctx.ys, thrY);
+  return {
+    dx: sx.delta,
+    dy: sy.delta,
+    guides: {
+      v: sx.guide === null ? [] : [sx.guide],
+      h: sy.guide === null ? [] : [sy.guide],
+    } as SnapGuides,
+  };
+}
 
 type DrawnRect = {
   id: string;
@@ -174,6 +210,7 @@ type TextDrag =
       originY: number;
       startTX: number;
       startTY: number;
+      snap: SnapCtx | null;
     }
   | {
       mode: "rotate";
@@ -199,6 +236,7 @@ export function PreviewPlayer() {
   const [frameSize, setFrameSize] = useState({ w: 0, h: 0 });
   const [textDrag, setTextDrag] = useState<TextDrag | null>(null);
   const [videoDrag, setVideoDrag] = useState<VideoDrag | null>(null);
+  const [snapGuides, setSnapGuides] = useState<SnapGuides | null>(null);
   const [boardZoom, setBoardZoom] = useState(1);
   const [boardPan, setBoardPan] = useState({ x: 0, y: 0 });
   const [boardDragging, setBoardDragging] = useState(false);
@@ -327,8 +365,16 @@ export function PreviewPlayer() {
       if (!frame) return;
       const rect = frame.getBoundingClientRect();
       if (textDrag.mode === "move") {
-        const dx = (e.clientX - textDrag.originX) / Math.max(1, rect.width);
-        const dy = (e.clientY - textDrag.originY) / Math.max(1, rect.height);
+        let dx = (e.clientX - textDrag.originX) / Math.max(1, rect.width);
+        let dy = (e.clientY - textDrag.originY) / Math.max(1, rect.height);
+        if (textDrag.snap && !e.altKey && useEditorStore.getState().magnetEnabled) {
+          const r = snapMove(textDrag.snap, dx, dy, SNAP_PX / Math.max(1, rect.width), SNAP_PX / Math.max(1, rect.height));
+          dx = r.dx;
+          dy = r.dy;
+          setSnapGuides(r.guides);
+        } else {
+          setSnapGuides(null);
+        }
         updateClip(textDrag.id, {
           text: {
             ...(useEditorStore.getState().clips.find((c) => c.id === textDrag.id)
@@ -356,7 +402,10 @@ export function PreviewPlayer() {
         },
       });
     };
-    const onUp = () => setTextDrag(null);
+    const onUp = () => {
+      setTextDrag(null);
+      setSnapGuides(null);
+    };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     return () => {
@@ -371,14 +420,25 @@ export function PreviewPlayer() {
       const frame = frameRef.current;
       if (!frame) return;
       const rect = frame.getBoundingClientRect();
-      const dx = (e.clientX - videoDrag.originX) / Math.max(1, rect.width);
-      const dy = (e.clientY - videoDrag.originY) / Math.max(1, rect.height);
+      let dx = (e.clientX - videoDrag.originX) / Math.max(1, rect.width);
+      let dy = (e.clientY - videoDrag.originY) / Math.max(1, rect.height);
+      if (videoDrag.snap && !e.altKey && useEditorStore.getState().magnetEnabled) {
+        const r = snapMove(videoDrag.snap, dx, dy, SNAP_PX / Math.max(1, rect.width), SNAP_PX / Math.max(1, rect.height));
+        dx = r.dx;
+        dy = r.dy;
+        setSnapGuides(r.guides);
+      } else {
+        setSnapGuides(null);
+      }
       const posX = Math.min(1, Math.max(-1, videoDrag.startPosX + dx));
       const posY = Math.min(1, Math.max(-1, videoDrag.startPosY + dy));
       selectClip(videoDrag.id);
       updateSelectedEffects({ posX, posY });
     };
-    const onUp = () => setVideoDrag(null);
+    const onUp = () => {
+      setVideoDrag(null);
+      setSnapGuides(null);
+    };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
     return () => {
@@ -440,8 +500,10 @@ export function PreviewPlayer() {
     const frame = frameRef.current;
     if (!frame) return;
     const rect = frame.getBoundingClientRect();
-    const cx = e.clientX - rect.left;
-    const cy = e.clientY - rect.top;
+    // Drawn rects are in the frame's own (unzoomed) CSS px; the board can be
+    // zoomed with the mouse wheel, so convert from screen px first.
+    const cx = (e.clientX - rect.left) * (frame.clientWidth / Math.max(1, rect.width));
+    const cy = (e.clientY - rect.top) * (frame.clientHeight / Math.max(1, rect.height));
     const hit = [...drawnRectsRef.current].reverse().find(
       (r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h,
     );
@@ -468,12 +530,15 @@ export function PreviewPlayer() {
       localT,
       clip.effects.posY ?? 0,
     );
+    const fw = Math.max(1, frame.clientWidth);
+    const fh = Math.max(1, frame.clientHeight);
     setVideoDrag({
       id: clip.id,
       originX: e.clientX,
       originY: e.clientY,
       startPosX: posX,
       startPosY: posY,
+      snap: buildSnapCtx(clip.id, { l: hit.x / fw, t: hit.y / fh, w: hit.w / fw, h: hit.h / fh }),
     });
   }
 
@@ -577,7 +642,7 @@ export function PreviewPlayer() {
       return video;
     };
 
-    const sync = async () => {
+    const renderFrame = async () => {
       if (cancelled) return;
       const now = performance.now();
       const state = useEditorStore.getState();
@@ -1040,9 +1105,28 @@ export function PreviewPlayer() {
         );
       }
 
-      raf = requestAnimationFrame(() => {
-        void sync();
-      });
+    };
+
+    // One bad frame must never stop the preview: always schedule the next one.
+    let lastErrAt = 0;
+    const sync = async () => {
+      try {
+        await renderFrame();
+      } catch (err) {
+        const t = performance.now();
+        if (t - lastErrAt > 2000) {
+          lastErrAt = t;
+          console.error("[preview] frame failed", err);
+          (window as unknown as { __previewFrameError?: string }).__previewFrameError =
+            err instanceof Error ? `${err.message}
+${err.stack}` : String(err);
+        }
+      }
+      if (!cancelled) {
+        raf = requestAnimationFrame(() => {
+          void sync();
+        });
+      }
     };
 
     const unsub = useEditorStore.subscribe(() => {
@@ -1072,6 +1156,20 @@ export function PreviewPlayer() {
       return;
     }
     const text = clip.text || DEFAULT_TEXT();
+    const frame = frameRef.current;
+    const item = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    let snap: SnapCtx | null = null;
+    if (frame) {
+      const fr = frame.getBoundingClientRect();
+      const W = Math.max(1, fr.width);
+      const H = Math.max(1, fr.height);
+      snap = buildSnapCtx(clip.id, {
+        l: (item.left - fr.left) / W,
+        t: (item.top - fr.top) / H,
+        w: item.width / W,
+        h: item.height / H,
+      });
+    }
     setTextDrag({
       mode: "move",
       id: clip.id,
@@ -1079,7 +1177,45 @@ export function PreviewPlayer() {
       originY: e.clientY,
       startTX: text.x,
       startTY: text.y,
+      snap,
     });
+  }
+
+  /** Snap targets: frame edges/center + edges/centers of the other visible items. */
+  function buildSnapCtx(
+    selfId: string,
+    self: { l: number; t: number; w: number; h: number },
+  ): SnapCtx {
+    const xs = [0, 0.5, 1];
+    const ys = [0, 0.5, 1];
+    const frame = frameRef.current;
+    if (frame) {
+      const fw = Math.max(1, frame.clientWidth);
+      const fh = Math.max(1, frame.clientHeight);
+      for (const r of drawnRectsRef.current) {
+        if (r.id === selfId) continue;
+        const l = r.x / fw;
+        const t = r.y / fh;
+        const w = r.w / fw;
+        const h = r.h / fh;
+        // Full-frame layers add nothing new.
+        if (w > 0.98 && h > 0.98) continue;
+        xs.push(l, l + w / 2, l + w);
+        ys.push(t, t + h / 2, t + h);
+      }
+      const fr = frame.getBoundingClientRect();
+      const W = Math.max(1, fr.width);
+      const H = Math.max(1, fr.height);
+      frame.querySelectorAll<HTMLElement>(".preview-text-item[data-clip-id]").forEach((el) => {
+        if (el.dataset.clipId === selfId) return;
+        const b = el.getBoundingClientRect();
+        const l = (b.left - fr.left) / W;
+        const t = (b.top - fr.top) / H;
+        xs.push(l, l + b.width / W / 2, l + b.width / W);
+        ys.push(t, t + b.height / H / 2, t + b.height / H);
+      });
+    }
+    return { ...self, xs, ys };
   }
 
   function beginRotate(e: React.MouseEvent, clip: TimelineClip) {
@@ -1241,6 +1377,16 @@ export function PreviewPlayer() {
               {!boardPanMode && !boardDragging && !cropEditing && (
                 <GradeMaskOverlay bound={gradeBound} />
               )}
+              {snapGuides && (
+                <div className="snap-guides" aria-hidden>
+                  {snapGuides.v.map((x) => (
+                    <div key={`v${x}`} className="snap-guide v" style={{ left: `${x * 100}%` }} />
+                  ))}
+                  {snapGuides.h.map((y) => (
+                    <div key={`h${y}`} className="snap-guide h" style={{ top: `${y * 100}%` }} />
+                  ))}
+                </div>
+              )}
               <div className="preview-text-layer">
                 {activeTextClips.map((clip) => {
                   const text = clip.text || DEFAULT_TEXT();
@@ -1251,6 +1397,7 @@ export function PreviewPlayer() {
                   return (
                     <div
                       key={clip.id}
+                      data-clip-id={clip.id}
                       className={`preview-text-item${selected ? " selected" : ""}${locked ? " locked" : ""}`}
                       style={{
                         ...textCss(
