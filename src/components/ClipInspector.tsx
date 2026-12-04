@@ -11,6 +11,7 @@ import {
   keyframesFor,
 } from "../types/editor";
 import { NumberSlider } from "./ui/NumberSlider";
+import { VOLUME_MAX } from "../lib/audioEngine";
 import { KeyframeButton } from "./ui/KeyframeButton";
 import { IconAudio, IconCopy, IconTrash } from "./Icons";
 import { AdjustPanel } from "./adjust/AdjustPanel";
@@ -495,7 +496,7 @@ export function ClipInspector({
                 <NumberSlider
                   label="Volume"
                   min={0}
-                  max={2}
+                  max={VOLUME_MAX}
                   step={0.01}
                   value={fx.volume ?? 1}
                   format={(v) => volumeToDb(v)}

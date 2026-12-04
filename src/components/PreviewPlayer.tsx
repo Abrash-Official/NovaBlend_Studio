@@ -11,6 +11,7 @@ import {
   TimelineClip,
 } from "../types/editor";
 import { resolveMediaUrl } from "../lib/mediaUrl";
+import { setElementGain, VOLUME_MAX } from "../lib/audioEngine";
 import { animCssTransform, clipAnimAt } from "../lib/clipAnimations";
 import { vignetteAngles, vignetteGradient } from "../lib/lookFilter";
 import { getLivePlayhead, setLivePlayhead } from "../lib/playheadClock";
@@ -713,7 +714,7 @@ export function PreviewPlayer() {
         const baseRot = baseRotRef.get(clip.id) || 0;
         const totalRot = baseRot + userRot;
 
-        let audioGain = Math.max(0, Math.min(1, fx.volume ?? 1));
+        let audioGain = Math.max(0, Math.min(VOLUME_MAX, fx.volume ?? 1));
         if (!clip.hasAudio) audioGain = 0;
         const afi = fx.audioFadeIn || 0;
         const afo = fx.audioFadeOut || 0;
@@ -727,7 +728,7 @@ export function PreviewPlayer() {
           clip.id === audibleId &&
           audioGain >= 0.01;
         video.muted = !videoAudible;
-        video.volume = videoAudible ? audioGain : 0;
+        setElementGain(video, videoAudible ? audioGain : 0);
 
         const local =
           video.duration > 0 && Number.isFinite(video.duration)

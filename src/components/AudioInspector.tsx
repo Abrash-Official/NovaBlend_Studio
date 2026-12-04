@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { useEditorStore } from "../store/editorStore";
 import { DEFAULT_EFFECTS, TimelineClip } from "../types/editor";
 import { NumberSlider } from "./ui/NumberSlider";
+import { VOLUME_MAX } from "../lib/audioEngine";
 import { IconCopy, IconTrash } from "./Icons";
 
 type TabId = "basic" | "speed";
@@ -102,7 +103,7 @@ export function AudioInspector({
             <NumberSlider
               label="Volume"
               min={0}
-              max={2}
+              max={VOLUME_MAX}
               step={0.01}
               value={fx.volume ?? 1}
               format={(v) => volumeToDb(v)}

@@ -178,7 +178,7 @@ export async function syncMediaAudio(args: {
     }
   }
 
-  g.gain.gain.value = muted ? 0 : Math.max(0, Math.min(4, volumeLinear));
+  g.gain.gain.value = muted ? 0 : Math.max(0, Math.min(VOLUME_MAX, volumeLinear));
   applyVoice(g, voiceEffect || "none");
   if (controlTransport) {
     try {
@@ -207,6 +207,40 @@ export async function syncMediaAudio(args: {
       }
       if (el.paused && !el.muted) void el.play().catch(() => {});
     }
+  }
+}
+
+/** Max clip volume (linear): 4 = +12 dB. */
+export const VOLUME_MAX = 4;
+
+const boostGraphs = new WeakMap<HTMLMediaElement, GainNode>();
+
+/**
+ * Set an element's playback level, allowing boost above 100 % (up to
+ * VOLUME_MAX). Plain element volume is used until a boost is needed; from then
+ * on the element plays through a Web Audio gain node.
+ */
+export function setElementGain(el: HTMLMediaElement, gain: number) {
+  const g = Math.max(0, Math.min(VOLUME_MAX, gain));
+  let node = boostGraphs.get(el);
+  if (!node && g > 1.001) {
+    try {
+      const ctx = getCtx();
+      const source = ctx.createMediaElementSource(el);
+      node = ctx.createGain();
+      source.connect(node);
+      node.connect(ctx.destination);
+      boostGraphs.set(el, node);
+    } catch {
+      node = undefined; // fall back to element volume (max 100 %)
+    }
+  }
+  if (node) {
+    if (node.context.state === "suspended") void (node.context as AudioContext).resume().catch(() => undefined);
+    el.volume = 1;
+    if (Math.abs(node.gain.value - g) > 0.001) node.gain.value = g;
+  } else {
+    el.volume = Math.min(1, g);
   }
 }
 

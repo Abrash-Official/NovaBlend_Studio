@@ -1122,7 +1122,7 @@ fn audio_filters(fx: &ClipEffects) -> Vec<String> {
     if fx.reverse {
         filters.push("areverse".into());
     }
-    let vol = fx.volume.clamp(0.0, 2.0);
+    let vol = fx.volume.clamp(0.0, 4.0); // up to +12 dB
     if (vol - 1.0).abs() > 0.01 {
         filters.push(format!("volume={vol}"));
     }
