@@ -1,7 +1,25 @@
+import { useMemo, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { requestCreateProxy } from "../lib/importMediaFiles";
 import { useEditorStore } from "../store/editorStore";
-import { IconTrash } from "./Icons";
+import { IconClose, IconSearch, IconTrash } from "./Icons";
+import type { MediaItem } from "../types/editor";
+
+type MediaKind = "video" | "audio" | "image";
+type MediaFilter = "all" | MediaKind;
+
+const FILTERS: { id: MediaFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "video", label: "Videos" },
+  { id: "audio", label: "Audios" },
+  { id: "image", label: "Images" },
+];
+
+/** Images are imported as stills (codec "image" + a still JPG). */
+function kindOf(item: MediaItem): MediaKind {
+  if (item.codec === "image" || item.stillPath) return "image";
+  return item.hasVideo ? "video" : "audio";
+}
 
 /** 0:07, 1:23, 1:23:45 (tabular numbers via CSS). */
 function formatDuration(seconds: number) {
@@ -26,6 +44,23 @@ export function MediaBin({ embedded = false }: { embedded?: boolean }) {
   const addClipFromMedia = useEditorStore((s) => s.addClipFromMedia);
   const removeMedia = useEditorStore((s) => s.removeMedia);
   const processingCount = useEditorStore((s) => s.processingCount);
+  const [filter, setFilter] = useState<MediaFilter>("all");
+  const [query, setQuery] = useState("");
+
+  const counts = useMemo(() => {
+    const c = { all: media.length, video: 0, audio: 0, image: 0 };
+    for (const m of media) c[kindOf(m)]++;
+    return c;
+  }, [media]);
+
+  const shown = useMemo(() => {
+    const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return media.filter((m) => {
+      if (filter !== "all" && kindOf(m) !== filter) return false;
+      const name = m.name.toLowerCase();
+      return words.every((w) => name.includes(w));
+    });
+  }, [media, filter, query]);
 
   const body = (
     <>
@@ -37,6 +72,51 @@ export function MediaBin({ embedded = false }: { embedded?: boolean }) {
           </span>
         )}
       </div>
+      {media.length > 0 && (
+        <div className="media-filter-bar">
+          <label className="media-search">
+            <IconSearch size={13} />
+            <input
+              type="text"
+              value={query}
+              placeholder="Search media"
+              spellCheck={false}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setQuery("");
+                  (e.target as HTMLInputElement).blur();
+                }
+              }}
+            />
+            {query && (
+              <button
+                type="button"
+                className="media-search-clear"
+                title="Clear search"
+                onClick={() => setQuery("")}
+              >
+                <IconClose size={12} />
+              </button>
+            )}
+          </label>
+          <div className="media-tabs" role="tablist">
+            {FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                role="tab"
+                aria-selected={filter === f.id}
+                className={`media-tab${filter === f.id ? " active" : ""}`}
+                onClick={() => setFilter(f.id)}
+              >
+                {f.label}
+                <span className="media-tab-count">{counts[f.id]}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="panel-scroll flex flex-col gap-1.5 p-2">
         {media.length === 0 && (
           <div
@@ -45,7 +125,14 @@ export function MediaBin({ embedded = false }: { embedded?: boolean }) {
             Import media to begin.
           </div>
         )}
-        {media.map((item) => {
+        {media.length > 0 && shown.length === 0 && (
+          <div className="media-empty">
+            {query.trim()
+              ? `No ${filter === "all" ? "media" : FILTERS.find((f) => f.id === filter)!.label.toLowerCase()} matching “${query.trim()}”.`
+              : `No ${FILTERS.find((f) => f.id === filter)!.label.toLowerCase()} in this project yet.`}
+          </div>
+        )}
+        {shown.map((item) => {
           const building = item.proxyStatus === "building";
           const busy = item.readyState === "processing";
           const errored = item.readyState === "error";

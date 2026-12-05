@@ -4284,3 +4284,96 @@ body.lib-dragging * {
   height: 1px;
   transform: translateY(-0.5px);
 }
+
+/* —— Media Bin: search + All / Videos / Audios / Images tabs —— */
+.media-filter-bar {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 8px 6px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-1);
+}
+.media-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 6px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-2);
+  color: var(--muted);
+  cursor: text;
+  transition: border-color 0.12s ease;
+}
+.media-search:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  color: var(--text);
+}
+.media-search input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+}
+.media-search input::placeholder {
+  color: var(--muted);
+}
+.media-search-clear {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 4px;
+  color: var(--muted);
+}
+.media-search-clear:hover {
+  background: var(--bg-3);
+  color: var(--text);
+}
+.media-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-0);
+}
+.media-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.media-tab:hover {
+  background: var(--bg-2);
+  color: var(--text);
+}
+.media-tab.active {
+  background: var(--bg-3);
+  color: var(--accent);
+}
+.media-tab-count {
+  color: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+.media-tab.active .media-tab-count {
+  color: inherit;
+}

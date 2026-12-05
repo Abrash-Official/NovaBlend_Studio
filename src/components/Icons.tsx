@@ -30,6 +30,7 @@ import {
   Redo2,
   RotateCcw,
   Scissors,
+  Search,
   SendToBack,
   Snowflake,
   Sparkles,
@@ -39,6 +40,7 @@ import {
   Undo2,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 
 /**
@@ -110,3 +112,5 @@ export const IconReset = make(RotateCcw);
 export const IconBringForward = make(BringToFront);
 export const IconSendBackward = make(SendToBack);
 export const IconHand = make(Hand);
+export const IconSearch = make(Search);
+export const IconClose = make(X);
