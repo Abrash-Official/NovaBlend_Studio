@@ -496,6 +496,27 @@ interface EditorState {
   bumpProcessing: (delta: number) => void;
 }
 
+/** Panel sizes are an app-wide preference (same for every project), kept across reloads / restarts. */
+const LAYOUT_KEY = "novablend.layout";
+function loadLayoutPref(): typeof LAYOUT_DEFAULTS {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LAYOUT_KEY) || "null");
+    const pick = (k: keyof typeof LAYOUT_DEFAULTS) =>
+      typeof raw?.[k] === "number" && Number.isFinite(raw[k]) ? clampLayout(k, raw[k]) : LAYOUT_DEFAULTS[k];
+    return { leftWidth: pick("leftWidth"), rightWidth: pick("rightWidth"), timelineHeight: pick("timelineHeight") };
+  } catch {
+    return { ...LAYOUT_DEFAULTS };
+  }
+}
+function saveLayoutPref(v: typeof LAYOUT_DEFAULTS) {
+  try {
+    localStorage.setItem(LAYOUT_KEY, JSON.stringify(v));
+  } catch {
+    /* ignore */
+  }
+}
+const initialLayout = loadLayoutPref();
+
 /** The magnet button is global (timeline, preview, sliders) and remembered. */
 const MAGNET_KEY = "novablend.magnet";
 function loadMagnetPref(): boolean {
@@ -594,9 +615,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   showExportDialog: false,
   processingCount: 0,
   libraryTool: "media",
-  layoutLeftWidth: LAYOUT_DEFAULTS.leftWidth,
-  layoutRightWidth: LAYOUT_DEFAULTS.rightWidth,
-  layoutTimelineHeight: LAYOUT_DEFAULTS.timelineHeight,
+  layoutLeftWidth: initialLayout.leftWidth,
+  layoutRightWidth: initialLayout.rightWidth,
+  layoutTimelineHeight: initialLayout.timelineHeight,
   lastAutoSavedAt: null,
   magnetEnabled: loadMagnetPref(),
   cropEditing: false,
@@ -935,7 +956,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       tracks: s.tracks.map((t) => (t.index === index ? { ...t, ...patch } : t)),
       dirty: true,
     })),
-  setLayoutSize: (patch) =>
+  setLayoutSize: (patch) => {
     set((s) => ({
       layoutLeftWidth:
         patch.leftWidth !== undefined
@@ -949,7 +970,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         patch.timelineHeight !== undefined
           ? clampLayout("timelineHeight", patch.timelineHeight)
           : s.layoutTimelineHeight,
-    })),
+    }));
+    const s = get();
+    saveLayoutPref({
+      leftWidth: s.layoutLeftWidth,
+      rightWidth: s.layoutRightWidth,
+      timelineHeight: s.layoutTimelineHeight,
+    });
+  },
   isClipLocked: (clipId) => {
     const s = get();
     return trackLockedForClip(s.tracks, s.clips, clipId);

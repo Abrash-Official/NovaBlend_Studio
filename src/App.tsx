@@ -12,9 +12,29 @@ import { useAutoSave } from "./hooks/useAutoSave";
 import { useEditorHotkeys } from "./hooks/useEditorHotkeys";
 import { importMediaFiles, pathsFromDrop } from "./lib/importMediaFiles";
 import { useUiZoomHotkeys } from "./lib/uiZoom";
+import { loadProjectSnapshot } from "./lib/projects";
 import { clampLayout, useEditorStore } from "./store/editorStore";
 
 type ResizeAxis = "left" | "right" | "timeline" | null;
+
+/**
+ * Which screen / project is open, kept in sessionStorage: it survives a page
+ * reload (F5 / Ctrl+R) but not closing the app, so a reload brings you back
+ * into the same project instead of the Home screen.
+ */
+const SESSION_KEY = "novablend.session";
+function readSession(): { view: string; projectPath: string | null } | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(SESSION_KEY) || "null");
+    return v && typeof v.view === "string" ? v : null;
+  } catch {
+    return null;
+  }
+}
+const pendingRestore = (() => {
+  const s = readSession();
+  return s?.view === "editor" && s.projectPath ? s.projectPath : null;
+})();
 
 export default function App() {
   const view = useEditorStore((s) => s.view);
@@ -31,6 +51,59 @@ export default function App() {
   const setLayoutSize = useEditorStore((s) => s.setLayoutSize);
 
   const [resizing, setResizing] = useState<ResizeAxis>(null);
+  // Reopening the project that was open before a reload (no Home-screen flash).
+  const [restoring, setRestoring] = useState(!!pendingRestore);
+  useEffect(() => {
+    if (!pendingRestore) return;
+    let alive = true;
+    void (async () => {
+      try {
+        const snap = await loadProjectSnapshot(pendingRestore);
+        if (!alive) return;
+        useEditorStore.getState().loadSnapshot(snap);
+        useEditorStore.getState().setStatus(`Reopened “${snap.name}”`);
+      } catch {
+        /* project moved / deleted: fall back to the Home screen */
+      } finally {
+        if (alive) setRestoring(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (restoring) return;
+    try {
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify({ view, projectPath }));
+    } catch {
+      /* ignore */
+    }
+  }, [view, projectPath, restoring]);
+
+  // App, not a web page: no browser right-click menu (Inspect, Save as, …) and
+  // no developer-tools shortcuts. The editor's own right-click menus still work
+  // (they open from their React handlers before this runs).
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => e.preventDefault();
+    const onKey = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      const devtools =
+        e.key === "F12" ||
+        (e.ctrlKey && e.shiftKey && (k === "i" || k === "j" || k === "c")) ||
+        (e.ctrlKey && !e.shiftKey && k === "u");
+      if (devtools) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    window.addEventListener("contextmenu", onContextMenu);
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("contextmenu", onContextMenu);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, []);
   const dragRef = useRef<{ axis: ResizeAxis; start: number; value: number } | null>(
     null,
   );
@@ -150,6 +223,10 @@ export default function App() {
       window.removeEventListener("drop", onDrop);
     };
   }, [view]);
+
+  if (restoring) {
+    return <div className="app-shell" style={{ background: "var(--bg-0)" }} />;
+  }
 
   if (view === "home") {
     return (
