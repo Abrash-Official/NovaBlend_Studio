@@ -87,8 +87,9 @@ export function ClipWaveform({
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(true);
   const [chunks, setChunks] = useState<Chunk[]>([]);
+  /** Bumped to re-request windows whose read failed (never drawn as silence). */
+  const [retry, setRetry] = useState(0);
 
   const out = outPoint ?? mediaDuration ?? inPoint + 1;
 
@@ -110,21 +111,12 @@ export function ClipWaveform({
     };
   }, [scrollLeft, clipLeftPx, viewportWidth, width, inPoint, out, zoom]);
 
-  useEffect(() => {
-    const el = hostRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") {
-      setVisible(true);
-      return;
-    }
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) setVisible(e.isIntersecting);
-      },
-      { root: null, rootMargin: "80px", threshold: 0 },
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, []);
+  // On screen = the clip overlaps the timeline's visible range. Computed from
+  // the timeline's own scroll numbers: IntersectionObserver reported "not
+  // visible" for on-screen clips in this WebView, so windows never loaded.
+  const visible =
+    clipLeftPx + width > scrollLeft - 80 &&
+    clipLeftPx < scrollLeft + Math.max(120, viewportWidth) + 80;
 
   useEffect(() => {
     if (!path || width < 8 || !visible) return;
@@ -147,7 +139,9 @@ export function ClipWaveform({
     const want = Math.max(WAVE_BUCKETS_PER_WINDOW, Math.round((win * zoom) / BAR_PITCH));
     const buckets = Math.min(4096, 2 ** Math.ceil(Math.log2(want)));
 
+    let retryTimer = 0;
     void (async () => {
+      let failed = false;
       for (const start of limited) {
         if (cancelled) return;
         const dur = Math.min(win, out - start);
@@ -160,15 +154,20 @@ export function ClipWaveform({
             return next;
           });
         } catch {
-          /* ignore */
+          // Leave this window "not loaded" (no fake flat line) and try again.
+          failed = true;
         }
+      }
+      if (failed && !cancelled && retry < 8) {
+        retryTimer = window.setTimeout(() => setRetry((n) => n + 1), Math.min(30000, 3000 * (retry + 1)));
       }
     })();
 
     return () => {
       cancelled = true;
+      window.clearTimeout(retryTimer);
     };
-  }, [path, width, visible, inPoint, out, view.mediaStart, view.mediaEnd, zoom]);
+  }, [path, width, visible, inPoint, out, view.mediaStart, view.mediaEnd, zoom, retry]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

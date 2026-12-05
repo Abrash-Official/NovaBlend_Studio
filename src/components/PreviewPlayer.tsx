@@ -254,6 +254,16 @@ export function PreviewPlayer() {
   const lastBoundKeyRef = useRef("");
   const lastBoundSetAtRef = useRef(0);
   const paintDirtyRef = useRef(true);
+  /**
+   * Live drag: while dragging on the preview, the item follows the mouse
+   * straight from here (no store update per mouse event, which re-rendered
+   * the whole editor and made the item lag). Committed to the store on release.
+   */
+  const liveDragRef = useRef<{ id: string; posX: number; posY: number } | null>(null);
+  const liveTextRef = useRef<{ id: string; x?: number; y?: number; rotation?: number } | null>(null);
+  const guidesKeyRef = useRef("");
+  /** Wakes the preview loop from idle sleep (set by the loop effect). */
+  const wakePreviewRef = useRef<() => void>(() => undefined);
   const {
     clips,
     playhead,
@@ -358,12 +368,27 @@ export function PreviewPlayer() {
     };
   }, [isPlaying]);
 
+  const showGuides = (g: SnapGuides | null) => {
+    const key = g ? `${g.v.join(",")}|${g.h.join(",")}` : "";
+    if (key === guidesKeyRef.current) return;
+    guidesKeyRef.current = key;
+    setSnapGuides(g && (g.v.length || g.h.length) ? g : null);
+  };
+
   useEffect(() => {
     if (!textDrag) return;
+    const textEl = () =>
+      frameRef.current?.querySelector<HTMLElement>(
+        `.preview-text-item[data-clip-id="${CSS.escape(textDrag.id)}"]`,
+      ) || null;
+    const baseText = () =>
+      useEditorStore.getState().clips.find((c) => c.id === textDrag.id)?.text ||
+      DEFAULT_TEXT();
+    // Measured once per drag (re-measuring on every mouse move forces layout).
+    const rect0 = frameRef.current?.getBoundingClientRect() ?? null;
     const onMove = (e: MouseEvent) => {
-      const frame = frameRef.current;
-      if (!frame) return;
-      const rect = frame.getBoundingClientRect();
+      const rect = rect0;
+      if (!rect) return;
       if (textDrag.mode === "move") {
         let dx = (e.clientX - textDrag.originX) / Math.max(1, rect.width);
         let dy = (e.clientY - textDrag.originY) / Math.max(1, rect.height);
@@ -371,18 +396,18 @@ export function PreviewPlayer() {
           const r = snapMove(textDrag.snap, dx, dy, SNAP_PX / Math.max(1, rect.width), SNAP_PX / Math.max(1, rect.height));
           dx = r.dx;
           dy = r.dy;
-          setSnapGuides(r.guides);
+          showGuides(r.guides);
         } else {
-          setSnapGuides(null);
+          showGuides(null);
         }
-        updateClip(textDrag.id, {
-          text: {
-            ...(useEditorStore.getState().clips.find((c) => c.id === textDrag.id)
-              ?.text || DEFAULT_TEXT()),
-            x: Math.min(1, Math.max(0, textDrag.startTX + dx)),
-            y: Math.min(1, Math.max(0, textDrag.startTY + dy)),
-          },
-        });
+        const x = Math.min(1, Math.max(0, textDrag.startTX + dx));
+        const y = Math.min(1, Math.max(0, textDrag.startTY + dy));
+        liveTextRef.current = { ...liveTextRef.current, id: textDrag.id, x, y };
+        const el = textEl();
+        if (el) {
+          el.style.left = `${x * 100}%`;
+          el.style.top = `${y * 100}%`;
+        }
         return;
       }
       const angle = Math.atan2(
@@ -394,17 +419,21 @@ export function PreviewPlayer() {
         ((angle - textDrag.startAngle) * 180) / Math.PI;
       while (deg > 180) deg -= 360;
       while (deg < -180) deg += 360;
-      updateClip(textDrag.id, {
-        text: {
-          ...(useEditorStore.getState().clips.find((c) => c.id === textDrag.id)
-            ?.text || DEFAULT_TEXT()),
-          rotation: Math.round(deg),
-        },
-      });
+      const rotation = Math.round(deg);
+      liveTextRef.current = { ...liveTextRef.current, id: textDrag.id, rotation };
+      const el = textEl();
+      if (el) el.style.transform = `translate(-50%, -50%) rotate(${rotation}deg)`;
     };
     const onUp = () => {
+      const live = liveTextRef.current;
+      liveTextRef.current = null;
+      if (live && live.id === textDrag.id) {
+        const { id: _id, ...patch } = live;
+        void _id;
+        updateClip(textDrag.id, { text: { ...baseText(), ...patch } });
+      }
       setTextDrag(null);
-      setSnapGuides(null);
+      showGuides(null);
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -416,28 +445,35 @@ export function PreviewPlayer() {
 
   useEffect(() => {
     if (!videoDrag) return;
+    const rect0 = frameRef.current?.getBoundingClientRect() ?? null;
     const onMove = (e: MouseEvent) => {
-      const frame = frameRef.current;
-      if (!frame) return;
-      const rect = frame.getBoundingClientRect();
+      const rect = rect0;
+      if (!rect) return;
       let dx = (e.clientX - videoDrag.originX) / Math.max(1, rect.width);
       let dy = (e.clientY - videoDrag.originY) / Math.max(1, rect.height);
       if (videoDrag.snap && !e.altKey && useEditorStore.getState().magnetEnabled) {
         const r = snapMove(videoDrag.snap, dx, dy, SNAP_PX / Math.max(1, rect.width), SNAP_PX / Math.max(1, rect.height));
         dx = r.dx;
         dy = r.dy;
-        setSnapGuides(r.guides);
+        showGuides(r.guides);
       } else {
-        setSnapGuides(null);
+        showGuides(null);
       }
       const posX = Math.min(1, Math.max(-1, videoDrag.startPosX + dx));
       const posY = Math.min(1, Math.max(-1, videoDrag.startPosY + dy));
-      selectClip(videoDrag.id);
-      updateSelectedEffects({ posX, posY });
+      // Drawn on the next animation frame by the preview loop.
+      liveDragRef.current = { id: videoDrag.id, posX, posY };
+      wakePreviewRef.current();
     };
     const onUp = () => {
+      const live = liveDragRef.current;
+      if (live && live.id === videoDrag.id) {
+        selectClip(videoDrag.id);
+        updateSelectedEffects({ posX: live.posX, posY: live.posY });
+      }
+      liveDragRef.current = null;
       setVideoDrag(null);
-      setSnapGuides(null);
+      showGuides(null);
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -586,6 +622,7 @@ export function PreviewPlayer() {
           setPreviewError(null);
           paintDirtyRef.current = true;
           gradeRenderers.get(clipId)?.markDirty();
+          wakePreviewRef.current();
         };
         video.addEventListener("loadedmetadata", () => {
           if (video && Number.isFinite(video.duration) && video.duration > 0) {
@@ -746,8 +783,15 @@ export function PreviewPlayer() {
           localT,
           fx.rotation,
         );
-        const posX = lerp(fx.posXKeyframes || [], localT, fx.posX ?? 0);
-        const posY = lerp(fx.posYKeyframes || [], localT, fx.posY ?? 0);
+        const live = liveDragRef.current;
+        const posX =
+          live && live.id === clip.id
+            ? live.posX
+            : lerp(fx.posXKeyframes || [], localT, fx.posX ?? 0);
+        const posY =
+          live && live.id === clip.id
+            ? live.posY
+            : lerp(fx.posYKeyframes || [], localT, fx.posY ?? 0);
         // Animation tab (In / Out / Combo): same formulas as the export.
         const anim = clipAnimAt(fx, localT, clip.duration);
         const opacity =
@@ -1096,7 +1140,7 @@ export function PreviewPlayer() {
         : "";
       if (
         key !== lastBoundKeyRef.current &&
-        now - lastBoundSetAtRef.current > 50
+        (liveDragRef.current || now - lastBoundSetAtRef.current > 50)
       ) {
         lastBoundKeyRef.current = key;
         lastBoundSetAtRef.current = now;
@@ -1109,9 +1153,32 @@ export function PreviewPlayer() {
 
     // One bad frame must never stop the preview: always schedule the next one.
     let lastErrAt = 0;
+    // Idle skip: when paused and nothing changed, don't touch the DOM — every
+    // style write / canvas clear makes the GPU recomposite the whole preview
+    // (incl. the full-frame blur) 60×/s for nothing. Keep drawing for a short
+    // while after any change so async seeks / decodes still land.
+    let quietFrames = 0;
+    let lastFrameW = -1;
+    let lastFrameH = -1;
+    const QUIET_GRACE_FRAMES = 30;
     const sync = async () => {
+      const fr = frameRef.current;
+      const fw = fr?.clientWidth || 0;
+      const fh = fr?.clientHeight || 0;
+      if (fw !== lastFrameW || fh !== lastFrameH) {
+        lastFrameW = fw;
+        lastFrameH = fh;
+        paintDirtyRef.current = true;
+      }
+      const busy =
+        paintDirtyRef.current ||
+        useEditorStore.getState().isPlaying ||
+        !!liveDragRef.current ||
+        !!seekHoldRef.current;
+      paintDirtyRef.current = false;
+      quietFrames = busy ? 0 : quietFrames + 1;
       try {
-        await renderFrame();
+        if (quietFrames <= QUIET_GRACE_FRAMES) await renderFrame();
       } catch (err) {
         const t = performance.now();
         if (t - lastErrAt > 2000) {
@@ -1122,15 +1189,36 @@ export function PreviewPlayer() {
 ${err.stack}` : String(err);
         }
       }
-      if (!cancelled) {
+      if (cancelled) return;
+      if (quietFrames > QUIET_GRACE_FRAMES) {
+        // Nothing to draw: stop driving frames (no per-vsync work for the
+        // browser / GPU). Wake instantly on any change; poll for resizes.
+        sleeping = true;
+        sleepTimer = window.setTimeout(() => {
+          sleeping = false;
+          void sync();
+        }, 250);
+      } else {
         raf = requestAnimationFrame(() => {
           void sync();
         });
       }
     };
+    let sleeping = false;
+    let sleepTimer = 0;
+    const wake = () => {
+      if (!sleeping || cancelled) return;
+      sleeping = false;
+      window.clearTimeout(sleepTimer);
+      raf = requestAnimationFrame(() => {
+        void sync();
+      });
+    };
+    wakePreviewRef.current = wake;
 
     const unsub = useEditorStore.subscribe(() => {
       paintDirtyRef.current = true;
+      wake();
     });
     raf = requestAnimationFrame(() => {
       void sync();
@@ -1138,6 +1226,8 @@ ${err.stack}` : String(err);
     return () => {
       cancelled = true;
       cancelAnimationFrame(raf);
+      window.clearTimeout(sleepTimer);
+      wakePreviewRef.current = () => undefined;
       unsub();
       stopPreviewAudio();
       for (const r of gradeRenderers.values()) r.dispose();

@@ -30,19 +30,29 @@ export async function getWaveformWindow(
   if (pending) return pending;
 
   const job = (async () => {
+    // A failed read (e.g. FFmpeg couldn't start while the PC was low on
+    // memory) must NOT become "silence": retry, then throw so the timeline
+    // keeps the window as "not loaded" and asks again later.
+    let lastErr: unknown = null;
     try {
-      const raw = await invoke<number[]>("get_waveform_window", {
-        path,
-        startSec,
-        durationSec,
-        buckets,
-      });
-      const peaks = new Float32Array(raw.length);
-      for (let i = 0; i < raw.length; i++) peaks[i] = raw[i];
-      cache.set(key, peaks);
-      return peaks;
-    } catch {
-      return new Float32Array(buckets);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt) await new Promise((r) => setTimeout(r, attempt === 1 ? 700 : 2500));
+        try {
+          const raw = await invoke<number[]>("get_waveform_window", {
+            path,
+            startSec,
+            durationSec,
+            buckets,
+          });
+          const peaks = new Float32Array(raw.length);
+          for (let i = 0; i < raw.length; i++) peaks[i] = raw[i];
+          cache.set(key, peaks);
+          return peaks;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
     } finally {
       inflight.delete(key);
     }
