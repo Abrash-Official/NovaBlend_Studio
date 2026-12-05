@@ -7,6 +7,7 @@ import {
 } from "./api";
 import { nativeDecodeCheck, webviewSupportsHevc } from "./mediaUrl";
 import { useEditorStore } from "../store/editorStore";
+import { ensurePreviewCopies, ensurePreviewCopy } from "./previewCopy";
 
 function uid() {
   return `media_${Math.random().toString(36).slice(2, 10)}`;
@@ -172,6 +173,8 @@ export async function importMediaFiles(paths: string[]) {
           statusMessage: "Ready",
         });
         setStatus(`Ready: ${name}`);
+        // 4K AV1 / VP9 without a hardware decoder: lighter copy for the preview.
+        ensurePreviewCopy(id);
         continue;
       }
 
@@ -246,6 +249,7 @@ export async function importMediaFiles(paths: string[]) {
  * the WebView can decode it natively — no proxy, no FFmpeg, plays instantly.
  */
 export async function repairStaleProxies() {
+  ensurePreviewCopies();
   const candidates = useEditorStore
     .getState()
     .media.filter(

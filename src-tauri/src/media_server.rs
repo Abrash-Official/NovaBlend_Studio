@@ -180,8 +180,10 @@ fn handle(req: Request) {
             let _ = req.respond(res);
             return;
         }
-        // Cap single response to 8 MiB so huge Range requests never blow RAM
-        let serve_end = start + (len.min(8 * 1024 * 1024) - 1).min(end - start);
+        // Cap a single response at 2 MiB: the player asks again for the rest.
+        // Big replies (8 MiB was ~4 s of a 15 Mbit/s video) kept a connection
+        // busy while the player was not reading, delaying the other players.
+        let serve_end = start + (len.min(2 * 1024 * 1024) - 1).min(end - start);
         let serve_len = serve_end - start + 1;
         let mut buf = vec![0u8; CHUNK];
         let mut body = Vec::with_capacity(serve_len as usize);
@@ -198,7 +200,9 @@ fn handle(req: Request) {
             }
         }
         let actual_end = start + body.len() as u64 - 1;
-        let mut res = Response::from_data(body).with_status_code(StatusCode(206));
+        let mut res = Response::from_data(body)
+            .with_status_code(StatusCode(206))
+            .with_chunked_threshold(usize::MAX);
         if let Ok(h) = Header::from_bytes("Content-Type", ctype) {
             res.add_header(h);
         }
@@ -266,8 +270,12 @@ pub fn start() -> Result<u16, String> {
     thread::Builder::new()
         .name("novablend-media".into())
         .spawn(move || {
+            // One thread per request: a player that stops reading its reply
+            // (buffer full / paused) must not block every other player.
             for req in server.incoming_requests() {
-                handle(req);
+                let _ = thread::Builder::new()
+                    .name("novablend-media-req".into())
+                    .spawn(move || handle(req));
             }
         })
         .map_err(|e| format!("media server thread: {e}"))?;

@@ -12,6 +12,53 @@ import { resolveMediaUrl } from "./mediaUrl";
 type Entry = { el: HTMLAudioElement; src: string; ready: boolean };
 
 const entries = new Map<string, Entry>();
+
+/**
+ * Audio-track files are small (extracted MP3s, music): load each one fully
+ * into memory once and play it from there. Streaming them from the local
+ * media server made them wait behind the video players (seconds of silence
+ * when a music clip started). Bigger files still stream.
+ */
+const MEM_MAX_BYTES = 48 * 1024 * 1024;
+const memUrl = new Map<string, string>();
+const memLoading = new Map<string, Promise<string>>();
+function loadIntoMemory(src: string): Promise<string> {
+  const hit = memUrl.get(src);
+  if (hit) return Promise.resolve(hit);
+  const busy = memLoading.get(src);
+  if (busy) return busy;
+  const job = (async () => {
+    const url = await resolveMediaUrl(src);
+    try {
+      const head = await fetch(url, { headers: { Range: "bytes=0-0" } });
+      const total = Number(head.headers.get("Content-Range")?.split("/")[1] || 0);
+      await head.arrayBuffer().catch(() => undefined);
+      if (!total || total > MEM_MAX_BYTES) return url;
+      const res = await fetch(url);
+      if (!res.ok) return url;
+      const blob = await res.blob();
+      if (blob.size < total) return url;
+      const type = res.headers.get("Content-Type") || blob.type || "audio/mpeg";
+      const local = URL.createObjectURL(new Blob([blob], { type }));
+      memUrl.set(src, local);
+      return local;
+    } catch {
+      return url;
+    } finally {
+      memLoading.delete(src);
+    }
+  })();
+  memLoading.set(src, job);
+  return job;
+}
+
+function audioSrcOf(clip: TimelineClip, media: MediaItem[]) {
+  const item = media.find((m) => m.id === clip.mediaId);
+  return item?.previewPath || clip.previewPath || clip.mediaPath || item?.path || "";
+}
+
+/** How far ahead an audio clip gets its player ready (parked on its first sample). */
+const AUDIO_PREROLL_SEC = 2.5;
 const SEEK_DRIFT_PLAY = 0.25;
 const SEEK_DRIFT_PAUSE = 0.05;
 
@@ -42,7 +89,7 @@ function ensure(clipId: string, src: string): Entry {
   el.crossOrigin = "anonymous"; // required for Web Audio gain on the media server URL
   const entry: Entry = { el, src, ready: false };
   entries.set(clipId, entry);
-  void resolveMediaUrl(src).then((url) => {
+  void loadIntoMemory(src).then((url) => {
     if (entries.get(clipId) !== entry) return;
     el.src = url;
     entry.ready = true;
@@ -60,17 +107,48 @@ export function syncPreviewAudio(args: {
 }) {
   const { clips, tracks, media, playhead, playing } = args;
   const active = new Set<string>();
+  const keep = new Set<string>();
+
+  // Load every audio-track file of the project into memory up front (once).
+  for (const clip of clips) {
+    if (clip.trackKind !== "audio") continue;
+    const src = audioSrcOf(clip, media);
+    if (src && !memUrl.has(src) && !memLoading.has(src)) void loadIntoMemory(src);
+  }
+
+  // Pre-roll: create the player for clips starting soon and park it on its
+  // first sample, so the sound starts exactly at the clip start.
+  for (const clip of clips) {
+    if (clip.trackKind !== "audio") continue;
+    if (clip.start <= playhead || clip.start - playhead > AUDIO_PREROLL_SEC) continue;
+    const track = tracks.find((t) => t.index === clip.trackIndex);
+    if (track?.hidden) continue;
+    const src = audioSrcOf(clip, media);
+    if (!src) continue;
+    keep.add(clip.id);
+    const entry = ensure(clip.id, src);
+    if (!entry.ready) continue;
+    const el = entry.el;
+    if (!el.paused) el.pause();
+    if (el.readyState >= 1 && !el.seeking && Math.abs((el.currentTime || 0) - clip.inPoint) > 0.03) {
+      try {
+        el.currentTime = clip.inPoint;
+      } catch {
+        /* ignore */
+      }
+    }
+  }
 
   for (const clip of clips) {
     if (clip.trackKind !== "audio") continue;
     if (playhead < clip.start || playhead >= clip.start + clip.duration) continue;
     const track = tracks.find((t) => t.index === clip.trackIndex);
     if (track?.hidden) continue;
-    const item = media.find((m) => m.id === clip.mediaId);
     // Media's preview copy first (e.g. MP3 made for WMA/AIFF), then the clip's.
-    const src = item?.previewPath || clip.previewPath || clip.mediaPath || item?.path || "";
+    const src = audioSrcOf(clip, media);
     if (!src) continue;
     active.add(clip.id);
+    keep.add(clip.id);
 
     const entry = ensure(clip.id, src);
     if (!entry.ready) continue;
@@ -112,7 +190,9 @@ export function syncPreviewAudio(args: {
         /* ignore */
       }
     }
-    if (el.readyState >= 1 && !el.seeking) {
+    // Still loading: wait instead of seeking again (every new seek restarts
+    // the load, so the sound never started).
+    if (el.readyState >= 2 && !el.seeking) {
       const drift = Math.abs((el.currentTime || 0) - mediaT);
       if (drift > (playing ? SEEK_DRIFT_PLAY : SEEK_DRIFT_PAUSE)) {
         try {
@@ -129,11 +209,14 @@ export function syncPreviewAudio(args: {
     }
   }
 
-  // Pause clips the playhead left; drop elements of deleted clips.
+  // Pause clips the playhead left. Players far from the playhead are closed
+  // (cheap to recreate: the file is in memory), deleted clips too.
   for (const [id, e] of entries) {
     if (active.has(id)) continue;
     if (!e.el.paused) e.el.pause();
-    if (!clips.some((c) => c.id === id)) dispose(id);
+    if (keep.has(id)) continue;
+    const c = clips.find((x) => x.id === id);
+    if (!c || playhead < c.start - AUDIO_PREROLL_SEC - 2 || playhead > c.start + c.duration + 2) dispose(id);
   }
 }
 

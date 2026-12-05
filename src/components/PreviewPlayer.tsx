@@ -22,7 +22,8 @@ import { VideoSelectionOverlay } from "./VideoSelectionOverlay";
 import { GradeMaskOverlay } from "./adjust/GradeMaskOverlay";
 import { GradeRenderer } from "../lib/gradeRenderer";
 import { gradeIsActive, normalizeGradeCached } from "../lib/colorGrade";
-import { registerPreviewVideo } from "../lib/previewVideos";
+import { registerPreviewVideo, unregisterPreviewVideo } from "../lib/previewVideos";
+import { reportBrokenPreviewCopy } from "../lib/previewCopy";
 import { resolveGradeAt } from "../lib/adjustLayers";
 import { useGradeUi } from "../lib/gradeUi";
 
@@ -364,7 +365,13 @@ export function PreviewPlayer() {
     raf = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(raf);
-      useEditorStore.getState().setPlayhead(t);
+      // Write the final time back only if nothing else moved the playhead
+      // meanwhile. This cleanup runs a moment AFTER pause, so "pause + jump"
+      // (ruler click, ↺, arrow keys) used to be overwritten by this stale time
+      // and the playhead snapped back to where playback had been.
+      if (useEditorStore.getState().playhead === written) {
+        useEditorStore.getState().setPlayhead(t);
+      }
     };
   }, [isPlaying]);
 
@@ -592,6 +599,82 @@ export function PreviewPlayer() {
     let gradeGlFailed = false;
     const MAX_GRADE_RENDERERS = 6;
 
+    // Blur background: a tiny canvas painted from the clip's own <video>
+    // (CSS-blurred). It used to be a second full-resolution <video> per clip,
+    // i.e. every 4K frame was decoded twice.
+    const blurCanvases = new Map<string, HTMLCanvasElement>();
+    const ensureBlurCanvas = (clipId: string, W: number, H: number) => {
+      let c = blurCanvases.get(clipId);
+      if (!c) {
+        c = document.createElement("canvas");
+        c.dataset.blurFor = clipId;
+        c.style.cssText =
+          "position:absolute;left:0;top:0;width:100%;height:100%;z-index:1;pointer-events:none;filter:blur(16px) brightness(0.55);display:none;";
+        blurCanvases.set(clipId, c);
+      }
+      const cw = 128;
+      const ch = Math.max(16, Math.round((cw * H) / Math.max(1, W)));
+      if (c.width !== cw || c.height !== ch) {
+        c.width = cw;
+        c.height = ch;
+      }
+      if (videoLayerRef.current && c.parentElement !== videoLayerRef.current) {
+        videoLayerRef.current.appendChild(c);
+      }
+      return c;
+    };
+
+    // Players for clips that are off screen are released after a while:
+    // each one keeps decoded frames in memory (4K frames are ~12 MB each).
+    const lastUsedAt = new Map<string, number>();
+    const releaseVideo = (id: string) => {
+      const v = videoRefs.current.get(id);
+      if (v) {
+        try {
+          v.pause();
+          v.removeAttribute("src");
+          v.load();
+          v.remove();
+        } catch {
+          /* ignore */
+        }
+      }
+      videoRefs.current.delete(id);
+      srcPathRef.delete(id);
+      lastUsedAt.delete(id);
+      unregisterPreviewVideo(id, v);
+      const bc = blurCanvases.get(id);
+      if (bc) {
+        bc.remove();
+        blurCanvases.delete(id);
+      }
+    };
+
+    // A preview file (proxy head) that ends before the media does: use the
+    // original past its end. A full-length preview copy must NOT trip this in
+    // its last 0.25 s (it used to swap to the 4K original at every clip end).
+    const previewTooShort = (src: string, mediaT: number, mediaDur?: number) => {
+      const pd = previewFileDuration.get(src);
+      if (pd === undefined) return false;
+      if (mediaDur && pd >= mediaDur - 0.5) return false;
+      return mediaT > pd - 0.25;
+    };
+
+    // Watchdog: a player that stays without a picture (decoder failed / lost)
+    // is rebuilt instead of staying black until the app is reloaded.
+    const notReadySince = new Map<string, number>();
+    const rebuilds = new Map<string, { n: number; at: number }>();
+    const tryRebuild = (id: string, now: number) => {
+      const r = rebuilds.get(id) || { n: 0, at: 0 };
+      if (now - r.at > 60000) r.n = 0;
+      if (r.n >= 3) return false;
+      rebuilds.set(id, { n: r.n + 1, at: now });
+      notReadySince.delete(id);
+      releaseVideo(id);
+      paintDirtyRef.current = true;
+      return true;
+    };
+
     const ensureVideo = async (clipId: string, srcPath: string) => {
       let url = urlCache.get(srcPath);
       if (!url) {
@@ -661,6 +744,8 @@ export function PreviewPlayer() {
         video.addEventListener("loadeddata", bump);
         video.addEventListener("seeked", bump);
         video.onerror = () => {
+          // Damaged smooth-preview copy: switch back to the original + rebuild.
+          if (reportBrokenPreviewCopy(srcPath)) return;
           setPreviewError(
             `Cannot decode preview: ${srcPath.split(/[/\\]/).pop()}`,
           );
@@ -767,13 +852,24 @@ export function PreviewPlayer() {
           original &&
           src !== original &&
           ((/_head\.mp4$/i.test(src) && mediaT > 58) ||
-            mediaT > (previewFileDuration.get(src) ?? Infinity) - 0.25)
+            previewTooShort(src, mediaT, mediaItem?.duration))
         ) {
           src = original;
         }
 
         const video = await ensureVideo(clip.id, src);
         if (cancelled) return;
+        lastUsedAt.set(clip.id, now);
+        if (video.error || (video.readyState < 2 && !video.seeking)) {
+          const since = notReadySince.get(clip.id) ?? now;
+          notReadySince.set(clip.id, since);
+          if (video.error || now - since > 4000) {
+            if (tryRebuild(clip.id, now)) continue;
+          }
+        } else {
+          notReadySince.delete(clip.id);
+          if (rebuilds.has(clip.id) && now - (rebuilds.get(clip.id)?.at ?? 0) > 60000) rebuilds.delete(clip.id);
+        }
 
         const fx = clip.effects;
         const localT = ph - clip.start;
@@ -904,45 +1000,23 @@ export function PreviewPlayer() {
           !needsCanvas &&
           (dw < W - 2 || dh < H - 2);
         if (wantBlur) {
-          const blur = await ensureVideo(`${clip.id}__blur`, src);
-          blurKeep.add(`${clip.id}__blur`);
-          blur.muted = true;
-          blur.volume = 0;
-          if (Math.abs(blur.playbackRate - rate) > 0.001) {
-            try {
-              blur.playbackRate = rate;
-            } catch {
-              /* ignore */
+          const bc = ensureBlurCanvas(clip.id, W, H);
+          blurKeep.add(clip.id);
+          if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+            const bctx = bc.getContext("2d");
+            if (bctx) {
+              // cover-fit, like object-fit: cover
+              const k = Math.max(bc.width / video.videoWidth, bc.height / video.videoHeight);
+              const bw2 = video.videoWidth * k;
+              const bh2 = video.videoHeight * k;
+              try {
+                bctx.drawImage(video, (bc.width - bw2) / 2, (bc.height - bh2) / 2, bw2, bh2);
+              } catch {
+                /* frame not ready */
+              }
             }
           }
-          if (
-            !blur.seeking &&
-            blur.readyState >= 1 &&
-            Math.abs((blur.currentTime || 0) - local) > (playing ? 0.6 * Math.max(1, rate) : driftLimit)
-          ) {
-            try {
-              blur.currentTime = local;
-            } catch {
-              /* ignore */
-            }
-          }
-          if (isStillClip(clip) || !playing || seekHoldRef.current) {
-            if (!blur.paused) blur.pause();
-          } else if (blur.paused) {
-            void blur.play().catch(() => undefined);
-          }
-          blur.style.display = "block";
-          blur.style.zIndex = "1";
-          blur.style.left = "0";
-          blur.style.top = "0";
-          blur.style.width = "100%";
-          blur.style.height = "100%";
-          blur.style.objectFit = "cover";
-          blur.style.opacity = "1";
-          blur.style.filter = "blur(16px) brightness(0.55)";
-          blur.style.transform = "none";
-          blur.style.clipPath = "none";
-          blur.style.mixBlendMode = "normal";
+          bc.style.display = "block";
         }
 
         if (!needsCanvas) {
@@ -1118,6 +1192,10 @@ export function PreviewPlayer() {
         });
       }
 
+      const prerollIds = new Set<string>();
+      // 4 s ahead: a jump into a big file (e.g. 1.7 GB HEVC) can wait seconds
+      // for its data while the playing clip streams from the same file.
+      const PREROLL_SEC = 4;
       // Pre-roll: while playing, get the NEXT clip's video element loaded and
       // parked on its first frame (paused, hidden) before the playhead reaches
       // it. Before this, the element for the piece after a split was created
@@ -1130,15 +1208,11 @@ export function PreviewPlayer() {
               !isStillClip(c) &&
               !activeIds.has(c.id) &&
               c.start > ph &&
-              c.start - ph < 1.5 &&
+              c.start - ph < PREROLL_SEC &&
               !state.tracks.find((t) => t.index === c.trackIndex)?.hidden,
           )
           .sort((a, b) => a.start - b.start)
           .slice(0, 2);
-        const bottomTrackIndex = Math.max(
-          -1,
-          ...state.tracks.filter((t) => t.kind === "video" && !t.hidden).map((t) => t.index),
-        );
         for (const c of upcoming) {
           const mi = state.media.find((m) => m.id === c.mediaId);
           const orig = c.mediaPath || mi?.path || "";
@@ -1148,15 +1222,14 @@ export function PreviewPlayer() {
             orig &&
             psrc !== orig &&
             ((/_head\.mp4$/i.test(psrc) && c.inPoint > 58) ||
-              c.inPoint > (previewFileDuration.get(psrc) ?? Infinity) - 0.25)
+              previewTooShort(psrc, c.inPoint, mi?.duration))
           ) {
             psrc = orig;
           }
           const r = Math.min(16, Math.max(0.0625, c.effects.speed || 1));
-          // The Blur background has its own element per clip (bottom track only).
-          const keys =
-            state.backgroundBlur && c.trackIndex === bottomTrackIndex ? [c.id, `${c.id}__blur`] : [c.id];
-          for (const key of keys) {
+          lastUsedAt.set(c.id, now);
+          prerollIds.add(c.id);
+          for (const key of [c.id]) {
             const v = await ensureVideo(key, psrc);
             if (cancelled) return;
             if (Math.abs(v.playbackRate - r) > 0.001) {
@@ -1183,10 +1256,25 @@ export function PreviewPlayer() {
       }
 
       // Hide blur layers that aren't needed this frame
-      for (const [id, video] of videoRefs.current) {
-        if (id.endsWith("__blur") && !blurKeep.has(id)) {
-          video.style.display = "none";
-          if (!video.paused) video.pause();
+      for (const [id, c] of blurCanvases) {
+        if (!blurKeep.has(id)) c.style.display = "none";
+      }
+
+      // Release idle players: unused for 5 s, and never more than 2 idle ones
+      // (each HEVC / 4K player holds a hardware decoder; too many open ones
+      // make new players fail -> black preview).
+      {
+        const idle = [...videoRefs.current.keys()]
+          .filter((id) => !activeIds.has(id) && !prerollIds.has(id))
+          .map((id) => ({ id, t: lastUsedAt.get(id) ?? 0 }))
+          .sort((a, b) => a.t - b.t);
+        for (let i = 0; i < idle.length; i++) {
+          const { id, t } = idle[i];
+          // While playing, a parked player that is not needed soon is closed
+          // quickly: it keeps a half-read request open on the media server,
+          // which made the next clip wait (black frame) behind it.
+          const maxIdle = playing ? 1500 : 5000;
+          if (now - t > maxIdle || idle.length - i > (playing ? 1 : 2)) releaseVideo(id);
         }
       }
 
@@ -1311,6 +1399,9 @@ ${err.stack}` : String(err);
       stopPreviewAudio();
       for (const r of gradeRenderers.values()) r.dispose();
       gradeRenderers.clear();
+      for (const id of [...videoRefs.current.keys()]) releaseVideo(id);
+      for (const c of blurCanvases.values()) c.remove();
+      blurCanvases.clear();
     };
   }, []);
 

@@ -10,6 +10,10 @@ export function registerPreviewVideo(clipId: string, video: HTMLVideoElement) {
   videos.set(clipId, video);
 }
 
+export function unregisterPreviewVideo(clipId: string, video?: HTMLVideoElement) {
+  if (!video || videos.get(clipId) === video) videos.delete(clipId);
+}
+
 export function getPreviewVideo(clipId: string): HTMLVideoElement | null {
   const v = videos.get(clipId);
   if (!v || !v.isConnected || v.readyState < 2 || !v.videoWidth) return null;

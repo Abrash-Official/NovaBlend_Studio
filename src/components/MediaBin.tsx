@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { requestCreateProxy } from "../lib/importMediaFiles";
 import { useEditorStore } from "../store/editorStore";
@@ -37,6 +37,67 @@ function formatEta(seconds: number) {
   const m = Math.floor(seconds / 60);
   const s = Math.ceil(seconds % 60);
   return `${m}m ${s}s left`;
+}
+
+/** One small still per video file, shared by every card that shows it. */
+const stillCache = new Map<string, string>();
+
+/**
+ * First frame of a video as a small image. A live <video> per card kept a
+ * decoder (and, for 4K files, ~100 MB of frames) alive for as long as the
+ * Media panel was open; this grabs one frame and lets the decoder go.
+ */
+function VideoThumb({ path }: { path: string }) {
+  const [still, setStill] = useState(() => stillCache.get(path) || "");
+  useEffect(() => {
+    if (stillCache.has(path)) {
+      setStill(stillCache.get(path)!);
+      return;
+    }
+    let done = false;
+    const v = document.createElement("video");
+    v.muted = true;
+    v.preload = "auto";
+    v.crossOrigin = "anonymous";
+    const release = () => {
+      try {
+        v.removeAttribute("src");
+        v.load();
+      } catch {
+        /* ignore */
+      }
+    };
+    const grab = () => {
+      if (done || !v.videoWidth) return;
+      done = true;
+      try {
+        const w = 160;
+        const h = Math.max(1, Math.round((w * v.videoHeight) / v.videoWidth));
+        const c = document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        c.getContext("2d")?.drawImage(v, 0, 0, w, h);
+        const url = c.toDataURL("image/jpeg", 0.8);
+        stillCache.set(path, url);
+        setStill(url);
+      } catch {
+        /* cross-origin / decode failure: keep the placeholder */
+      }
+      release();
+    };
+    v.addEventListener("loadeddata", () => {
+      // A frame a little in avoids black fade-ins.
+      if (v.duration > 1) v.currentTime = Math.min(1, v.duration / 3);
+      else grab();
+    });
+    v.addEventListener("seeked", grab);
+    v.src = convertFileSrc(path);
+    return () => {
+      done = true;
+      release();
+    };
+  }, [path]);
+  return still ? <img src={still} alt="" draggable={false} /> : null;
 }
 
 export function MediaBin({ embedded = false }: { embedded?: boolean }) {
@@ -172,7 +233,7 @@ Click to add to timeline`}
                     thumb.toLowerCase().endsWith(".png") ? (
                       <img src={convertFileSrc(thumb)} alt="" draggable={false} />
                     ) : (
-                      <video src={convertFileSrc(thumb)} muted preload="metadata" />
+                      <VideoThumb path={thumb} />
                     )
                   ) : (
                     <span className="media-thumb-label">

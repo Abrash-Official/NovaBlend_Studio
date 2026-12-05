@@ -32,6 +32,11 @@ function readSession(): { view: string; projectPath: string | null } | null {
   }
 }
 const pendingRestore = (() => {
+  // Once per page load: a dev hot-update re-runs this module, and must not
+  // reload the project from disk over unsaved edits.
+  const w = window as unknown as { __nbRestoreChecked?: boolean };
+  if (w.__nbRestoreChecked) return null;
+  w.__nbRestoreChecked = true;
   const s = readSession();
   return s?.view === "editor" && s.projectPath ? s.projectPath : null;
 })();
@@ -62,8 +67,9 @@ export default function App() {
         if (!alive) return;
         useEditorStore.getState().loadSnapshot(snap);
         useEditorStore.getState().setStatus(`Reopened “${snap.name}”`);
-      } catch {
-        /* project moved / deleted: fall back to the Home screen */
+      } catch (e) {
+        // Project moved / deleted: fall back to the Home screen.
+        console.warn("[restore] could not reopen project", e);
       } finally {
         if (alive) setRestoring(false);
       }

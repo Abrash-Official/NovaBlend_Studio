@@ -321,11 +321,19 @@ export function Timeline() {
   // the playhead is off screen) stays put on screen while zooming.
   const zoomAnchorRef = useRef<{ t: number; x: number } | null>(null);
   const zoomDragRef = useRef(false);
+  /** True only while the zoom value comes from the slider itself. Without it the
+   *  slider's (one frame old) copy was pushed back into the store during fast
+   *  Ctrl+wheel zooming, and the two fought each other -> endless stutter. */
+  const zoomFromSliderRef = useRef(false);
   useEffect(() => {
     setZoomUi(zoom);
   }, [zoom]);
   useEffect(() => {
-    if (zoomUi === useEditorStore.getState().zoom) return;
+    if (!zoomFromSliderRef.current) return;
+    if (zoomUi === useEditorStore.getState().zoom) {
+      zoomFromSliderRef.current = false;
+      return;
+    }
     const id = requestAnimationFrame(() => {
       const el = scrollRef.current;
       const z0 = Math.max(1, useEditorStore.getState().zoom);
@@ -337,6 +345,7 @@ export function Timeline() {
         const x = onScreen ? phX : contentW / 2;
         zoomAnchorRef.current = { t: onScreen ? ph : (el.scrollLeft + x) / z0, x };
       }
+      zoomFromSliderRef.current = false;
       setZoom(zoomUi);
     });
     return () => cancelAnimationFrame(id);
@@ -440,6 +449,26 @@ export function Timeline() {
   useEffect(() => {
     const root = panelRef.current;
     if (!root) return;
+    // Wheel ticks are summed and applied once per frame (a fast wheel fires
+    // many events per frame; each one re-rendered the whole timeline).
+    let pendingDy = 0;
+    let pendingX = 0;
+    let raf = 0;
+    const applyZoom = () => {
+      raf = 0;
+      const el = scrollRef.current;
+      const dy = pendingDy;
+      pendingDy = 0;
+      if (!el || !dy) return;
+      const z0 = Math.max(1, useEditorStore.getState().zoom);
+      const factor = Math.min(2, Math.max(0.5, Math.exp(-dy * 0.0015)));
+      const z1 = Math.round(Math.min(160, Math.max(24, z0 * factor)) * 100) / 100;
+      if (z1 === z0) return;
+      // Keep the time under the pointer fixed while zooming.
+      zoomAnchorRef.current = { t: (el.scrollLeft + pendingX) / z0, x: pendingX };
+      zoomFromSliderRef.current = false;
+      setZoom(z1);
+    };
     const onWheel = (e: WheelEvent) => {
       const el = scrollRef.current;
       if (!el) return;
@@ -447,16 +476,11 @@ export function Timeline() {
         e.preventDefault();
         const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
         if (!dy) return;
-        const z0 = Math.max(1, useEditorStore.getState().zoom);
-        const factor = Math.min(1.6, Math.max(0.6, Math.exp(-dy * 0.0015)));
-        const z1 = Math.round(Math.min(160, Math.max(24, z0 * factor)) * 100) / 100;
-        if (z1 === z0) return;
         const rect = el.getBoundingClientRect();
         const contentW = Math.max(1, el.clientWidth - TRACK_HEADER_W);
-        const x = Math.max(0, Math.min(contentW, e.clientX - rect.left - TRACK_HEADER_W));
-        // Keep the time under the pointer fixed while zooming.
-        if (!zoomAnchorRef.current) zoomAnchorRef.current = { t: (el.scrollLeft + x) / z0, x };
-        setZoom(z1);
+        pendingX = Math.max(0, Math.min(contentW, e.clientX - rect.left - TRACK_HEADER_W));
+        pendingDy += dy;
+        if (!raf) raf = requestAnimationFrame(applyZoom);
         return;
       }
       if (e.shiftKey && !e.altKey && !e.metaKey) {
@@ -467,7 +491,10 @@ export function Timeline() {
       }
     };
     root.addEventListener("wheel", onWheel, { passive: false });
-    return () => root.removeEventListener("wheel", onWheel);
+    return () => {
+      cancelAnimationFrame(raf);
+      root.removeEventListener("wheel", onWheel);
+    };
   }, [setZoom]);
 
   /** CapCut-like stack: text/FX above video, audio below. Always show V/A for layering. */
@@ -1221,8 +1248,12 @@ export function Timeline() {
                 onPointerDown={() => (zoomDragRef.current = true)}
                 onPointerUp={() => (zoomDragRef.current = false)}
                 onPointerCancel={() => (zoomDragRef.current = false)}
-                onDoubleClick={() => setZoomUi(DEFAULT_ZOOM)}
+                onDoubleClick={() => {
+                  zoomFromSliderRef.current = true;
+                  setZoomUi(DEFAULT_ZOOM);
+                }}
                 onChange={(e) => {
+                  zoomFromSliderRef.current = true;
                   const v = Number(e.target.value);
                   setZoomUi(zoomDragRef.current ? snapToDefault(v, DEFAULT_ZOOM, 24, 160) : v);
                 }}

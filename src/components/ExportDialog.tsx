@@ -72,6 +72,13 @@ export function ExportDialog() {
     void listen<{ percent: number; etaSeconds: number; message: string }>(
       "export-progress",
       (event) => {
+        // A smooth preview copy (lib/previewCopy) uses the export pipeline too.
+        if (!useEditorStore.getState().exporting) {
+          if (event.payload.percent < 100) {
+            setStatus(`Making smooth preview copy… ${Math.round(event.payload.percent)}%`);
+          }
+          return;
+        }
         setExportProgress(
           event.payload.percent,
           event.payload.etaSeconds,
