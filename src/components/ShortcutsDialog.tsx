@@ -24,7 +24,10 @@ export function ShortcutsDialog({
     { keys: "Home", action: "Jump playhead to start" },
     { keys: "Esc", action: "Deselect clip" },
     { keys: "Ctrl + = / Ctrl + -", action: "Zoom whole window in / out (10% steps)" },
-    { keys: "Ctrl + Mouse wheel", action: "Zoom whole window in / out" },
+    { keys: "Ctrl + Mouse wheel", action: "Timeline: zoom filmstrip · Preview: zoom frame · elsewhere: whole window" },
+    { keys: "Shift + Mouse wheel", action: "Timeline: scroll left / right" },
+    { keys: "Ctrl + Click", action: "Select several clips (drag / edit them together)" },
+    { keys: "Ctrl + G / Ctrl + Shift + G", action: "Group / ungroup selected clips" },
     { keys: "Ctrl + 0", action: "Reset zoom to 100%" },
   ];
 

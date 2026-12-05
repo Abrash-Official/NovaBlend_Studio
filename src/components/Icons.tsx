@@ -15,6 +15,7 @@ import {
   Film,
   FolderOpen,
   FolderSearch,
+  Group,
   Hand,
   Import,
   Lock,
@@ -38,6 +39,7 @@ import {
   Trash2,
   Type,
   Undo2,
+  Ungroup,
   Volume2,
   VolumeX,
   X,
@@ -114,3 +116,5 @@ export const IconSendBackward = make(SendToBack);
 export const IconHand = make(Hand);
 export const IconSearch = make(Search);
 export const IconClose = make(X);
+export const IconGroup = make(Group);
+export const IconUngroup = make(Ungroup);

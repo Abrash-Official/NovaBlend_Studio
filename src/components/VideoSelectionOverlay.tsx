@@ -34,7 +34,7 @@ export function VideoSelectionOverlay({ bound, visible }: Props) {
       if (d.startDist < 4) return;
       const ratio = dist / d.startDist;
       const next = Math.min(4, Math.max(0.15, d.startScale * ratio));
-      updateSelectedEffects({ scale: Number(next.toFixed(3)) });
+      updateSelectedEffects({ scale: Number(next.toFixed(3)) }, { primaryOnly: true });
     };
     const onUp = () => {
       dragRef.current = null;

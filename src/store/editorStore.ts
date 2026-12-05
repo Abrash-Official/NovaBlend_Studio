@@ -347,6 +347,8 @@ interface EditorState {
   tracks: Track[];
   clips: TimelineClip[];
   selectedClipId: string | null;
+  /** Ctrl+click multi-selection (always contains selectedClipId when used). Read it through selectedIdsOf(). */
+  selectedClipIds: string[];
   playhead: number;
   isPlaying: boolean;
   aspect: AspectRatioId;
@@ -398,6 +400,16 @@ interface EditorState {
   setProjectSize: (width: number, height: number) => void;
   setProjectName: (name: string) => void;
   selectClip: (id: string | null) => void;
+  /** Ctrl+click: add / remove a clip (and its group) from the selection. */
+  toggleClipSelection: (id: string) => void;
+  /** Make the clicked clip the primary one without dropping the rest of the selection. */
+  focusSelectedClip: (id: string) => void;
+  /** Group the selected clips (2+) so they select and move as one. */
+  groupSelectedClips: () => void;
+  /** Break every group that a selected clip belongs to. */
+  ungroupSelectedClips: () => void;
+  /** Set several clip starts at once (multi-clip drag), one store update. */
+  setClipStarts: (starts: Record<string, number>) => void;
   markDirty: () => void;
 
   addMedia: (item: MediaItem) => void;
@@ -419,7 +431,8 @@ interface EditorState {
     select?: boolean;
   }) => string;
   updateClip: (id: string, patch: Partial<TimelineClip>) => void;
-  updateSelectedEffects: (patch: Partial<ClipEffects>) => void;
+  /** Applies to every selected clip; `primaryOnly` for direct manipulation of one clip on the preview. */
+  updateSelectedEffects: (patch: Partial<ClipEffects>, opts?: { primaryOnly?: boolean }) => void;
   updateSelectedText: (patch: Partial<TextStyle>) => void;
   removeSelectedClip: () => void;
   removeClip: (id: string) => void;
@@ -500,6 +513,27 @@ function saveMagnetPref(v: boolean) {
   }
 }
 
+/**
+ * Every selected clip id: the Ctrl+click selection (or just the primary clip),
+ * expanded to whole groups. Code that only sets `selectedClipId` still works.
+ */
+export function selectedIdsOf(s: {
+  clips: TimelineClip[];
+  selectedClipId: string | null;
+  selectedClipIds: string[];
+}): string[] {
+  const primary = s.selectedClipId;
+  if (!primary) return [];
+  const base = new Set(s.selectedClipIds.includes(primary) ? s.selectedClipIds : [primary]);
+  const groups = new Set<string>();
+  for (const c of s.clips) if (base.has(c.id) && c.groupId) groups.add(c.groupId);
+  const out: string[] = [];
+  for (const c of s.clips) {
+    if (base.has(c.id) || (c.groupId && groups.has(c.groupId))) out.push(c.id);
+  }
+  return out;
+}
+
 function cloneHistory(s: {
   clips: TimelineClip[];
   tracks: Track[];
@@ -521,6 +555,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   tracks: defaultTracks,
   clips: [],
   selectedClipId: null,
+  selectedClipIds: [],
   playhead: 0,
   isPlaying: false,
   aspect: "16:9",
@@ -625,6 +660,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       clips: prev.clips,
       tracks: prev.tracks,
       selectedClipId: prev.selectedClipId,
+      selectedClipIds: [],
       dirty: true,
       status: "Undo",
     });
@@ -644,6 +680,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       clips: next.clips,
       tracks: next.tracks,
       selectedClipId: next.selectedClipId,
+      selectedClipIds: [],
       dirty: true,
       status: "Redo",
     });
@@ -925,7 +962,88 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       dirty: true,
     }),
   setProjectName: (name) => set({ projectName: name.trim() || "Untitled Project", dirty: true }),
-  selectClip: (id) => set({ selectedClipId: id }),
+  selectClip: (id) => set({ selectedClipId: id, selectedClipIds: id ? [id] : [] }),
+
+  toggleClipSelection: (id) => {
+    const s = get();
+    const clip = s.clips.find((c) => c.id === id);
+    if (!clip) return;
+    const cur = selectedIdsOf(s);
+    const members = clip.groupId
+      ? s.clips.filter((c) => c.groupId === clip.groupId).map((c) => c.id)
+      : [id];
+    if (cur.includes(id)) {
+      const next = cur.filter((x) => !members.includes(x));
+      const primary =
+        s.selectedClipId && next.includes(s.selectedClipId)
+          ? s.selectedClipId
+          : (next[next.length - 1] ?? null);
+      set({ selectedClipIds: next, selectedClipId: primary });
+    } else {
+      set({ selectedClipIds: [...cur, ...members.filter((m) => !cur.includes(m))], selectedClipId: id });
+    }
+  },
+
+  focusSelectedClip: (id) => {
+    const s = get();
+    const cur = selectedIdsOf(s);
+    if (!cur.includes(id)) {
+      get().selectClip(id);
+      return;
+    }
+    set({ selectedClipIds: cur, selectedClipId: id });
+  },
+
+  groupSelectedClips: () => {
+    const s = get();
+    const ids = selectedIdsOf(s);
+    if (ids.length < 2) {
+      set({ status: "Ctrl+click 2 or more clips, then Group" });
+      return;
+    }
+    get().pushHistory();
+    const gid = uid("group");
+    const set_ = new Set(ids);
+    set((st) => ({
+      clips: st.clips.map((c) => (set_.has(c.id) ? { ...c, groupId: gid } : c)),
+      selectedClipIds: ids,
+      dirty: true,
+      status: `Grouped ${ids.length} clips — they now select and move together`,
+    }));
+  },
+
+  ungroupSelectedClips: () => {
+    const s = get();
+    const ids = new Set(selectedIdsOf(s));
+    const groups = new Set(
+      s.clips.filter((c) => ids.has(c.id) && c.groupId).map((c) => c.groupId as string),
+    );
+    if (!groups.size) {
+      set({ status: "Selected clips are not grouped" });
+      return;
+    }
+    get().pushHistory();
+    set((st) => ({
+      clips: st.clips.map((c) =>
+        c.groupId && groups.has(c.groupId) ? { ...c, groupId: undefined } : c,
+      ),
+      selectedClipIds: st.selectedClipId ? [st.selectedClipId] : [],
+      dirty: true,
+      status: groups.size > 1 ? `Ungrouped ${groups.size} groups` : "Ungrouped",
+    }));
+  },
+
+  setClipStarts: (starts) => {
+    set((s) => ({
+      clips: s.clips.map((c) => {
+        const v = starts[c.id];
+        if (v === undefined) return c;
+        if (s.tracks.find((t) => t.index === c.trackIndex)?.locked) return c;
+        return { ...c, start: Math.max(0, v) };
+      }),
+      dirty: true,
+    }));
+  },
   markDirty: () => set({ dirty: true }),
   bumpProcessing: (delta) =>
     set((s) => ({ processingCount: Math.max(0, s.processingCount + delta) })),
@@ -1301,16 +1419,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }));
   },
 
-  updateSelectedEffects: (patch) => {
+  updateSelectedEffects: (patch, opts) => {
     const id = get().selectedClipId;
     if (!id) return;
     if (get().isClipLocked(id)) {
       set({ status: "Track is locked" });
       return;
     }
+    const st0 = get();
+    const targets = new Set(
+      (opts?.primaryOnly ? [id] : selectedIdsOf(st0)).filter((x) => !st0.isClipLocked(x)),
+    );
     set((s) => ({
       clips: s.clips.map((c) => {
-        if (c.id !== id) return c;
+        if (!targets.has(c.id)) return c;
         let effects = { ...c.effects, ...patch };
         const onClip =
           s.playhead >= c.start - 0.001 &&
@@ -1356,6 +1478,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
           }
           effects = { ...effects, [key]: list };
         }
+        if (patch.speed !== undefined && c.id !== id && !isStillClip(c) && !isTextClip(c) && !isFxClip(c)) {
+          // Other selected clips: keep the same source range at the new speed.
+          const sp = Math.max(0.05, patch.speed || 1);
+          return { ...c, effects, duration: Math.max(0.05, (c.outPoint - c.inPoint) / sp) };
+        }
         return { ...c, effects };
       }),
       dirty: true,
@@ -1369,9 +1496,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       set({ status: "Track is locked" });
       return;
     }
+    const targets = new Set(selectedIdsOf(get()));
     set((s) => ({
       clips: s.clips.map((c) => {
-        if (c.id !== id || !isTextClip(c)) return c;
+        if (!targets.has(c.id) || !isTextClip(c) || s.tracks.find((t) => t.index === c.trackIndex)?.locked) return c;
+        if (c.id !== id && patch.content !== undefined) {
+          // Typing edits only the clip being edited; styles apply to all selected.
+          const { content: _content, ...style } = patch;
+          void _content;
+          return { ...c, text: { ...(c.text || DEFAULT_TEXT()), ...style } };
+        }
         const text = { ...(c.text || DEFAULT_TEXT()), ...patch };
         return {
           ...c,
@@ -1387,10 +1521,22 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   removeSelectedClip: () => {
-    const id = get().selectedClipId;
-    if (!id) return;
+    const s = get();
+    const ids = selectedIdsOf(s);
+    if (!ids.length) return;
     get().pushHistory();
-    get().removeClip(id);
+    if (ids.length === 1) {
+      get().removeClip(ids[0]);
+      return;
+    }
+    const gone = new Set(ids.filter((x) => !s.isClipLocked(x)));
+    set((st) => ({
+      clips: st.clips.filter((c) => !gone.has(c.id)),
+      selectedClipId: null,
+      selectedClipIds: [],
+      status: gone.size < ids.length ? `Removed ${gone.size} clips (locked tracks kept)` : `Removed ${gone.size} clips`,
+      dirty: true,
+    }));
   },
 
   removeClip: (id) => {

@@ -469,7 +469,7 @@ export function PreviewPlayer() {
       const live = liveDragRef.current;
       if (live && live.id === videoDrag.id) {
         selectClip(videoDrag.id);
-        updateSelectedEffects({ posX: live.posX, posY: live.posY });
+        updateSelectedEffects({ posX: live.posX, posY: live.posY }, { primaryOnly: true });
       }
       liveDragRef.current = null;
       setVideoDrag(null);
@@ -852,8 +852,20 @@ export function PreviewPlayer() {
           video.duration > 0 && Number.isFinite(video.duration)
             ? Math.min(mediaT, Math.max(0, video.duration - 0.02))
             : mediaT;
+        // The element must play at the clip speed: at 1x it fell behind a 2x
+        // clip every frame, so the drift check below re-seeked (and paused for
+        // the seek) over and over -> stutter. Chromium allows 1/16x..16x.
+        const rate = isStillClip(clip) ? 1 : Math.min(16, Math.max(0.0625, speed));
+        if (Math.abs(video.playbackRate - rate) > 0.001) {
+          try {
+            video.playbackRate = rate;
+          } catch {
+            /* ignore */
+          }
+        }
         const drift = Math.abs((video.currentTime || 0) - local);
-        const driftLimit = playing ? SEEK_DRIFT_PLAY : SEEK_DRIFT_PAUSE;
+        // Media seconds pass `rate` times faster, so allow proportionally more.
+        const driftLimit = playing ? SEEK_DRIFT_PLAY * Math.max(1, rate) : SEEK_DRIFT_PAUSE;
         if (!video.seeking && video.readyState >= 1 && drift > driftLimit) {
           try {
             video.currentTime = local;
@@ -896,10 +908,17 @@ export function PreviewPlayer() {
           blurKeep.add(`${clip.id}__blur`);
           blur.muted = true;
           blur.volume = 0;
+          if (Math.abs(blur.playbackRate - rate) > 0.001) {
+            try {
+              blur.playbackRate = rate;
+            } catch {
+              /* ignore */
+            }
+          }
           if (
             !blur.seeking &&
             blur.readyState >= 1 &&
-            Math.abs((blur.currentTime || 0) - local) > (playing ? 0.6 : driftLimit)
+            Math.abs((blur.currentTime || 0) - local) > (playing ? 0.6 * Math.max(1, rate) : driftLimit)
           ) {
             try {
               blur.currentTime = local;
@@ -1384,6 +1403,7 @@ ${err.stack}` : String(err);
 
       <div
         className={`preview-board-viewport relative flex min-h-0 flex-1 flex-col overflow-hidden${boardPanMode ? " pan-mode" : ""}`}
+        data-ctrl-wheel=""
         onWheel={(e) => {
           e.preventDefault();
           const factor = e.deltaY > 0 ? 0.9 : 1.11;

@@ -204,6 +204,8 @@ export interface TimelineClip {
   /** Adjustment layer (FX track, effect "adjust"): id of the video track it is
    *  limited to. Unset = applies to every video track under it. */
   adjustTrackId?: string;
+  /** Clips sharing a groupId select and move together (Timeline Group / Ungroup). */
+  groupId?: string;
 }
 
 export function isStillClip(clip: TimelineClip): boolean {

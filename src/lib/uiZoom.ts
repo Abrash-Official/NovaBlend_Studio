@@ -99,6 +99,10 @@ export function useUiZoomHotkeys() {
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey) return;
       e.preventDefault();
+      // Timeline / preview use Ctrl + wheel for their own zoom: only stop the
+      // browser page zoom here and let the event reach them.
+      const t = e.target as Element | null;
+      if (t && typeof t.closest === "function" && t.closest("[data-ctrl-wheel]")) return;
       e.stopPropagation();
       if (e.deltaY < 0) useUiZoom.getState().zoomIn();
       else if (e.deltaY > 0) useUiZoom.getState().zoomOut();

@@ -66,6 +66,14 @@ export function useEditorHotkeys(enabled: boolean) {
 
       if (isTypingTarget(e.target)) return;
 
+      // Ctrl+G / Ctrl+Shift+G — group / ungroup the selected clips
+      if (mod && (key === "g" || key === "G")) {
+        e.preventDefault();
+        if (e.shiftKey) s.ungroupSelectedClips();
+        else s.groupSelectedClips();
+        return;
+      }
+
       // P — toggle magnet
       if (!mod && (key === "p" || key === "P")) {
         e.preventDefault();

@@ -4377,3 +4377,12 @@ body.lib-dragging * {
 .media-tab.active .media-tab-count {
   color: inherit;
 }
+
+/* —— Timeline: grouped-clip badge (Group / Ungroup) —— */
+.tl-clip-group {
+  display: inline-grid;
+  place-items: center;
+  margin-right: 4px;
+  vertical-align: -1px;
+  color: var(--accent);
+}

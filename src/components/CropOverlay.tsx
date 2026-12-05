@@ -139,7 +139,7 @@ export function CropOverlay({ videoBound }: Props) {
       }
       const next = clampCrop({ cropX, cropY, cropW, cropH, shape });
       setLocal(next);
-      updateSelectedEffects(next);
+      updateSelectedEffects(next, { primaryOnly: true });
     };
     const onUp = () => {
       dragRef.current = null;
@@ -180,7 +180,7 @@ export function CropOverlay({ videoBound }: Props) {
       next = clampCrop({ ...next, shape: id });
     }
     setLocal(next);
-    updateSelectedEffects({ maskShape: id, maskEnabled: true, ...next });
+    updateSelectedEffects({ maskShape: id, maskEnabled: true, ...next }, { primaryOnly: true });
     setStatus(`Crop shape: ${id}`);
   };
 

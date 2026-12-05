@@ -16,7 +16,7 @@ import {
   TrackKind,
   VOICE_EFFECTS,
 } from "../types/editor";
-import { useEditorStore } from "../store/editorStore";
+import { selectedIdsOf, useEditorStore } from "../store/editorStore";
 import { animPreset, animWindows } from "../lib/clipAnimations";
 import { snapClipStart, snapPlayhead } from "../lib/snap";
 import {
@@ -40,6 +40,8 @@ import {
   IconKeyframe,
   IconLock,
   IconMagnet,
+  IconGroup,
+  IconUngroup,
   IconMute,
   IconRedo,
   IconRemoveBg,
@@ -81,6 +83,8 @@ type DragMode = "move" | "trim-in" | "trim-out";
 type DragState = {
   mode: DragMode;
   id: string;
+  /** Other selected / grouped clips moved along (start before the drag). */
+  others?: Record<string, number>;
   originX: number;
   originStart: number;
   originIn: number;
@@ -223,6 +227,11 @@ export function Timeline() {
     removeKeyframesAtTime,
     aspect,
     setAspect,
+    toggleClipSelection,
+    focusSelectedClip,
+    groupSelectedClips,
+    ungroupSelectedClips,
+    setClipStarts,
   } = useEditorStore(
     useShallow((s) => ({
       tracks: s.tracks,
@@ -272,8 +281,25 @@ export function Timeline() {
       removeKeyframesAtTime: s.removeKeyframesAtTime,
       aspect: s.aspect,
       setAspect: s.setAspect,
+      toggleClipSelection: s.toggleClipSelection,
+      focusSelectedClip: s.focusSelectedClip,
+      groupSelectedClips: s.groupSelectedClips,
+      ungroupSelectedClips: s.ungroupSelectedClips,
+      setClipStarts: s.setClipStarts,
     })),
   );
+  // Ctrl+click multi-selection, expanded to whole groups.
+  const selectedIds = useEditorStore(useShallow((s) => selectedIdsOf(s)));
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectionGrouped = useMemo(
+    () => clips.some((c) => c.groupId && selectedSet.has(c.id)),
+    [clips, selectedSet],
+  );
+  /** True once the mouse moved during a clip drag (so the click after it keeps the selection). */
+  const dragMovedRef = useRef(false);
+  /** Mouse released before the drag listeners were attached (very fast click). */
+  const earlyUpRef = useRef(false);
+  const earlyUpCleanupRef = useRef<(() => void) | null>(null);
 
   const duration = timelineDuration();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -406,6 +432,43 @@ export function Timeline() {
       ro.disconnect();
     };
   }, []);
+
+  // Mouse wheel on the timeline: Ctrl = zoom around the pointer (like the Zoom
+  // slider), Shift = scroll the filmstrip left / right (like the bottom bar).
+  // Plain wheel keeps scrolling the tracks up / down.
+  const panelRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const root = panelRef.current;
+    if (!root) return;
+    const onWheel = (e: WheelEvent) => {
+      const el = scrollRef.current;
+      if (!el) return;
+      if (e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+        if (!dy) return;
+        const z0 = Math.max(1, useEditorStore.getState().zoom);
+        const factor = Math.min(1.6, Math.max(0.6, Math.exp(-dy * 0.0015)));
+        const z1 = Math.round(Math.min(160, Math.max(24, z0 * factor)) * 100) / 100;
+        if (z1 === z0) return;
+        const rect = el.getBoundingClientRect();
+        const contentW = Math.max(1, el.clientWidth - TRACK_HEADER_W);
+        const x = Math.max(0, Math.min(contentW, e.clientX - rect.left - TRACK_HEADER_W));
+        // Keep the time under the pointer fixed while zooming.
+        if (!zoomAnchorRef.current) zoomAnchorRef.current = { t: (el.scrollLeft + x) / z0, x };
+        setZoom(z1);
+        return;
+      }
+      if (e.shiftKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        const raw = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        const d = e.deltaMode === 1 ? raw * 33 : raw;
+        el.scrollLeft = Math.max(0, el.scrollLeft + d);
+      }
+    };
+    root.addEventListener("wheel", onWheel, { passive: false });
+    return () => root.removeEventListener("wheel", onWheel);
+  }, [setZoom]);
 
   /** CapCut-like stack: text/FX above video, audio below. Always show V/A for layering. */
   /** Remove a clip property (fade, voice effect) from the timeline. */
@@ -615,9 +678,22 @@ export function Timeline() {
 
   useEffect(() => {
     if (!drag) return;
+    earlyUpCleanupRef.current?.();
+    earlyUpCleanupRef.current = null;
+    if (earlyUpRef.current) {
+      // The button went up before this effect ran: end the drag now instead of
+      // leaving the clip stuck to the pointer.
+      earlyUpRef.current = false;
+      setDrag(null);
+      setDropTrackIndex(null);
+      layerBoostRef.current = {};
+      pruneEmptyTracks();
+      return;
+    }
 
     const onMove = (e: MouseEvent) => {
       const dx = e.clientX - drag.originX;
+      if (Math.abs(dx) > 2) dragMovedRef.current = true;
       const dTime = dx / zoom;
       const state = useEditorStore.getState();
       const clip = state.clips.find((c) => c.id === drag.id);
@@ -699,6 +775,30 @@ export function Timeline() {
           }
         }
 
+        const others = drag.others && Object.keys(drag.others).length ? drag.others : null;
+        if (others) {
+          // Several clips: shift them all in time together (no layer change),
+          // never pushing any of them before 0.
+          const minStart = Math.min(drag.originStart, ...Object.values(others));
+          let delta = Math.max(-minStart, dTime);
+          if (state.magnetEnabled) {
+            const threshold = Math.max(0.05, 10 / zoom);
+            const moving = new Set([drag.id, ...Object.keys(others)]);
+            const snapped = snapClipStart({
+              start: drag.originStart + delta,
+              duration: clip.duration,
+              clipId: clip.id,
+              clips: state.clips.filter((c) => !moving.has(c.id)),
+              playhead: state.playhead,
+              threshold,
+            });
+            delta = Math.max(-minStart, snapped - drag.originStart);
+          }
+          const starts: Record<string, number> = { [drag.id]: drag.originStart + delta };
+          for (const [id, st0] of Object.entries(others)) starts[id] = st0 + delta;
+          setClipStarts(starts);
+          return;
+        }
         setDropTrackIndex(dropIndex ?? over);
         let nextStart = Math.max(0, drag.originStart + dTime);
         if (state.magnetEnabled) {
@@ -756,7 +856,7 @@ export function Timeline() {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, [drag, zoom, moveClip, insertTrackRelative, pruneEmptyTracks, updateClip]);
+  }, [drag, zoom, moveClip, insertTrackRelative, pruneEmptyTracks, updateClip, setClipStarts]);
 
   // Clean leftover empty layers from earlier sessions
   useEffect(() => {
@@ -802,6 +902,13 @@ export function Timeline() {
   ) {
     e.preventDefault();
     e.stopPropagation();
+    dragMovedRef.current = false;
+    // Ctrl+click: add / remove this clip from the selection (no drag).
+    if (e.ctrlKey || e.metaKey) {
+      setMenu(null);
+      toggleClipSelection(clipId);
+      return;
+    }
     const locked = useEditorStore
       .getState()
       .tracks.find((t) => t.index === clip.trackIndex)?.locked;
@@ -812,12 +919,33 @@ export function Timeline() {
     }
     setMenu(null);
     setPlaying(false);
-    selectClip(clipId);
+    // Pressing on a clip that is already part of a multi-selection keeps the
+    // selection so the whole set drags together; otherwise select just it
+    // (plus its group).
+    focusSelectedClip(clipId);
+    const st = useEditorStore.getState();
+    const group = selectedIdsOf(st).filter((id) => id !== clipId);
+    let others: Record<string, number> | undefined;
+    if (mode === "move" && group.length) {
+      others = {};
+      for (const id of group) {
+        const c = st.clips.find((x) => x.id === id);
+        if (c && !st.isClipLocked(id)) others[id] = c.start;
+      }
+    }
     pushHistory();
     layerBoostRef.current = {};
+    earlyUpCleanupRef.current?.();
+    earlyUpRef.current = false;
+    const markEarlyUp = () => {
+      earlyUpRef.current = true;
+    };
+    window.addEventListener("mouseup", markEarlyUp, { once: true });
+    earlyUpCleanupRef.current = () => window.removeEventListener("mouseup", markEarlyUp);
     setDrag({
       mode,
       id: clipId,
+      others,
       originX: e.clientX,
       originStart: clip.start,
       originIn: clip.inPoint,
@@ -903,7 +1031,11 @@ export function Timeline() {
     : undefined;
 
   return (
-    <section className="panel mx-2 mb-1 flex h-full min-h-0 flex-col overflow-hidden">
+    <section
+      ref={panelRef}
+      data-ctrl-wheel=""
+      className="panel mx-2 mb-1 flex h-full min-h-0 flex-col overflow-hidden"
+    >
       <div className="tl-toolbar shrink-0 border-b border-[var(--line)] px-2 py-1">
         <div className="tl-tabs">
           <button
@@ -960,6 +1092,24 @@ export function Timeline() {
             onClick={() => removeSelectedClip()}
           >
             <IconTrash size={14} />
+          </button>
+          <button
+            type="button"
+            className="tl-tool"
+            title={`Group selected clips (Ctrl+G) — Ctrl+click clips to select several${selectedIds.length > 1 ? ` · ${selectedIds.length} selected` : ""}`}
+            disabled={selectedIds.length < 2 || (selectionGrouped && clips.filter((c) => selectedSet.has(c.id)).every((c, _i, arr) => c.groupId && c.groupId === arr[0].groupId))}
+            onClick={() => groupSelectedClips()}
+          >
+            <IconGroup size={14} />
+          </button>
+          <button
+            type="button"
+            className="tl-tool"
+            title="Ungroup (Ctrl+Shift+G)"
+            disabled={!selectionGrouped}
+            onClick={() => ungroupSelectedClips()}
+          >
+            <IconUngroup size={14} />
           </button>
           <button
             type="button"
@@ -1194,7 +1344,8 @@ export function Timeline() {
                   const left = clip.start * zoom;
                   const width = Math.max(16, clip.duration * zoom);
                   const top = LANE_PAD + lane * laneH;
-                  const selected = clip.id === selectedClipId;
+                  const selected = selectedSet.has(clip.id);
+                  const primarySel = clip.id === selectedClipId;
                   const color =
                     clip.trackKind === "audio"
                       ? "var(--clip-a)"
@@ -1292,7 +1443,14 @@ export function Timeline() {
                     >
                       {metaH > 0 && (
                         <div className="tl-clip-meta" title={clip.name}>
-                          <span className="tl-clip-meta-name">{clip.name}</span>
+                          <span className="tl-clip-meta-name">
+                            {clip.groupId && (
+                              <span className="tl-clip-group" title="Grouped — selects and moves with its group">
+                                <IconGroup size={10} />
+                              </span>
+                            )}
+                            {clip.name}
+                          </span>
                           <span className="tl-clip-meta-dur">
                             {formatClipTc(clip.duration, fps)}
                           </span>
@@ -1309,12 +1467,22 @@ export function Timeline() {
                           background: laneTint(color, lane),
                           filter: `brightness(${brightness})`,
                           boxShadow: selected
-                            ? "inset 0 0 0 1.5px rgba(255,255,255,0.85)"
+                            ? primarySel || selectedIds.length < 2
+                              ? "inset 0 0 0 1.5px rgba(255,255,255,0.85)"
+                              : "inset 0 0 0 1.5px rgba(0,196,204,0.9)"
                             : "inset 0 0 0 1px rgba(255,255,255,0.12)",
                           cursor: track.locked ? "not-allowed" : undefined,
                         }}
                         title={`${clip.name} · ${formatClipTc(clip.duration, fps)}${track.locked ? " · locked" : " · drag up/down to change layer"}`}
-                        onClick={() => selectClip(clip.id)}
+                        onClick={(e) => {
+                          // Ctrl+click is handled on mouse down; a click after
+                          // dragging a multi-selection must keep it.
+                          if (e.ctrlKey || e.metaKey || dragMovedRef.current) {
+                            dragMovedRef.current = false;
+                            return;
+                          }
+                          selectClip(clip.id);
+                        }}
                         onContextMenu={(e) => {
                           if (track.locked) {
                             e.preventDefault();
