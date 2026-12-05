@@ -3323,8 +3323,28 @@ pub fn create_freeze_clip(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let still = dir.join(format!("freeze_{stamp}.jpg"));
-    let out = dir.join(format!("freeze_{stamp}.mp4"));
+    // Pictures that can be transparent (PNG, WebP, GIF…) keep their alpha:
+    // PNG still (export) + VP9-with-alpha WebM preview (the WebView plays its
+    // transparency). JPG / MP4 have no alpha and made it a black box.
+    let alpha_image = time <= 0.0005
+        && Path::new(source)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "png" | "apng" | "webp" | "gif" | "tif" | "tiff" | "ico" | "avif"
+                )
+            })
+            .unwrap_or(false);
+    let still = dir.join(format!(
+        "freeze_{stamp}.{}",
+        if alpha_image { "png" } else { "jpg" }
+    ));
+    let out = dir.join(format!(
+        "freeze_{stamp}.{}",
+        if alpha_image { "webm" } else { "mp4" }
+    ));
     let t = time.max(0.0);
     let dur = duration.clamp(0.2, 30.0);
     let rate = if fps <= 0.0 { 30.0 } else { fps };
@@ -3344,7 +3364,11 @@ pub fn create_freeze_clip(
         if seek {
             args.extend(["-ss", ss.as_str()]);
         }
-        args.extend(["-i", source, "-frames:v", "1", "-q:v", "2", still_str.as_str()]);
+        args.extend(["-i", source, "-frames:v", "1"]);
+        if !alpha_image {
+            args.extend(["-q:v", "2"]);
+        }
+        args.push(still_str.as_str());
         let status = Command::new(&ffmpeg)
             .args(&args)
             .stdout(Stdio::null())
@@ -3358,8 +3382,45 @@ pub fn create_freeze_clip(
         return Err("Could not capture freeze frame from this clip.".into());
     }
 
-    // 2) Short H.264 preview (browser); timeline length can exceed this via isStill
-    let status2 = Command::new(&ffmpeg)
+    // 2) Short preview video (browser); timeline length can exceed this via isStill
+    let status2 = if alpha_image {
+        Command::new(&ffmpeg)
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loop",
+                "1",
+                "-i",
+                &still_str,
+                "-t",
+                &dur_s,
+                "-r",
+                &rate_s,
+                "-vf",
+                "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuva420p",
+                "-c:v",
+                "libvpx-vp9",
+                "-pix_fmt",
+                "yuva420p",
+                "-b:v",
+                "0",
+                "-crf",
+                "32",
+                "-deadline",
+                "realtime",
+                "-cpu-used",
+                "8",
+                "-auto-alt-ref",
+                "0",
+                "-an",
+                &out_str,
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("freeze encode spawn: {e}"))?
+    } else {
+        Command::new(&ffmpeg)
         .args([
             "-y",
             "-hide_banner",
@@ -3383,7 +3444,8 @@ pub fn create_freeze_clip(
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .status()
-        .map_err(|e| format!("freeze encode spawn: {e}"))?;
+        .map_err(|e| format!("freeze encode spawn: {e}"))?
+    };
     if !status2.success() || !out.exists() {
         return Err("Could not build freeze clip.".into());
     }
