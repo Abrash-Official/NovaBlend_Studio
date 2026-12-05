@@ -3335,26 +3335,26 @@ pub fn create_freeze_clip(
     let dur_s = format!("{dur:.3}");
     let rate_s = format!("{rate}");
 
-    // 1) Still frame
-    let status = Command::new(&ffmpeg)
-        .args([
-            "-y",
-            "-hide_banner",
-            "-ss",
-            &ss,
-            "-i",
-            source,
-            "-frames:v",
-            "1",
-            "-q:v",
-            "2",
-            &still_str,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .status()
-        .map_err(|e| format!("freeze still spawn: {e}"))?;
-    if !status.success() || !still.exists() {
+    // 1) Still frame. A picture (JPG/PNG…) has a single frame: "-ss" before
+    // the input skips it and nothing is written, so images are read without
+    // it (time 0 = no seek; the first frame is the one wanted anyway).
+    let grab = |seek: bool| -> Result<bool, String> {
+        let _ = std::fs::remove_file(&still);
+        let mut args: Vec<&str> = vec!["-y", "-hide_banner"];
+        if seek {
+            args.extend(["-ss", ss.as_str()]);
+        }
+        args.extend(["-i", source, "-frames:v", "1", "-q:v", "2", still_str.as_str()]);
+        let status = Command::new(&ffmpeg)
+            .args(&args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("freeze still spawn: {e}"))?;
+        Ok(status.success()
+            && std::fs::metadata(&still).map(|m| m.len() > 0).unwrap_or(false))
+    };
+    if !grab(t > 0.0005)? {
         return Err("Could not capture freeze frame from this clip.".into());
     }
 

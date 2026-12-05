@@ -849,7 +849,7 @@ button {
 .preview-text-layer {
   position: absolute;
   inset: 0;
-  z-index: 2;
+  z-index: 3;
   pointer-events: none;
 }
 .preview-text-item {
@@ -968,7 +968,9 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
-  overflow: auto;
+  /* hidden, not auto: content hanging outside the frame is now visible and
+     must not add scrollbars (zoom / pan use transforms). */
+  overflow: hidden;
   padding: 28px 20px 12px;
   background:
     radial-gradient(
@@ -978,6 +980,15 @@ button {
     )
     0 0 / 18px 18px,
     linear-gradient(180deg, #0e0e11 0%, #08080a 100%);
+}
+/* Dims everything outside the frame (huge shadow around the frame rect). */
+.preview-outside-dim {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  border-radius: var(--radius);
+  box-shadow: 0 0 0 200vmax rgba(10, 10, 13, 0.72);
 }
 .preview-board-zoom {
   display: flex;
@@ -999,9 +1010,10 @@ button {
   position: absolute;
   z-index: 5;
   pointer-events: none;
-  /* No border stroke — CapCut-like corner dots only (preview UI, never exported) */
+  /* Thin outline + corner dots (preview UI, never exported) */
   box-shadow: none;
   border: 0;
+  outline: 1px solid rgba(255, 255, 255, 0.8);
   background: transparent;
 }
 .video-select-corner {

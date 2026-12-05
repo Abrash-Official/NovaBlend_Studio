@@ -260,8 +260,8 @@ export function ClipInspector({
               </div>
               <NumberSlider
                 label="Scale"
-                min={0.1}
-                max={3}
+                min={0.02}
+                max={5}
                 step={0.01}
                 value={fx.scale}
                 format={(v) => String(Math.round(v * 100))}

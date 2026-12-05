@@ -27,8 +27,8 @@ function clampCrop(c: {
   shape: ClipEffects["maskShape"];
 }) {
   let { cropX, cropY, cropW, cropH } = c;
-  cropW = Math.min(1, Math.max(0.08, cropW));
-  cropH = Math.min(1, Math.max(0.08, cropH));
+  cropW = Math.min(1, Math.max(0.02, cropW));
+  cropH = Math.min(1, Math.max(0.02, cropH));
   if (c.shape === "square" || c.shape === "circle") {
     const side = Math.min(cropW, cropH);
     cropW = side;

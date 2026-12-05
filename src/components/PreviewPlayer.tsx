@@ -1582,7 +1582,7 @@ ${err.stack}` : String(err);
           >
             <div
               ref={frameRef}
-              className="preview-stage relative overflow-hidden border border-[var(--line)] bg-black shadow-[0_12px_40px_rgba(0,0,0,0.45)]"
+              className="preview-stage relative border border-[var(--line)] bg-black shadow-[0_12px_40px_rgba(0,0,0,0.45)]"
               style={{
                 aspectRatio: `${projectWidth / projectHeight}`,
                 height: "min(62vh, 100%)",
@@ -1594,7 +1594,7 @@ ${err.stack}` : String(err);
             >
               <div
                 ref={videoLayerRef}
-                className="absolute inset-0 overflow-hidden bg-black"
+                className="absolute inset-0 bg-black"
                 style={{ zIndex: 0, pointerEvents: "none" }}
               />
               <canvas
@@ -1623,6 +1623,9 @@ ${err.stack}` : String(err);
                 onMouseDown={beginVideoDrag}
                 onContextMenu={(e) => e.preventDefault()}
               />
+              {/* Content outside the frame stays visible but dimmed (it is not
+                  exported), so its border / handles can still be grabbed. */}
+              <div className="preview-outside-dim" aria-hidden />
               <VideoSelectionOverlay
                 bound={selectedBound}
                 visible={

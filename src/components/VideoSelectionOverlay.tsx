@@ -4,6 +4,9 @@ import { VideoBound } from "./CropOverlay";
 
 type Corner = "tl" | "tr" | "bl" | "br";
 
+export const SCALE_MIN = 0.02;
+export const SCALE_MAX = 5;
+
 type Props = {
   bound: VideoBound | null;
   visible: boolean;
@@ -15,6 +18,15 @@ export function VideoSelectionOverlay({ bound, visible }: Props) {
   const pushHistory = useEditorStore((s) => s.pushHistory);
   const setPlaying = useEditorStore((s) => s.setPlaying);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
+  const crop = useEditorStore((s) => {
+    const fx = s.clips.find((c) => c.id === s.selectedClipId)?.effects;
+    if (!fx?.maskEnabled) return null;
+    const x = fx.cropX ?? 0;
+    const y = fx.cropY ?? 0;
+    const w = fx.cropW ?? 1;
+    const h = fx.cropH ?? 1;
+    return `${x},${y},${w},${h}`;
+  });
 
   const dragRef = useRef<{
     corner: Corner;
@@ -33,7 +45,7 @@ export function VideoSelectionOverlay({ bound, visible }: Props) {
       const dist = Math.hypot(e.clientX - d.centerX, e.clientY - d.centerY);
       if (d.startDist < 4) return;
       const ratio = dist / d.startDist;
-      const next = Math.min(4, Math.max(0.15, d.startScale * ratio));
+      const next = Math.min(SCALE_MAX, Math.max(SCALE_MIN, d.startScale * ratio));
       updateSelectedEffects({ scale: Number(next.toFixed(3)) }, { primaryOnly: true });
     };
     const onUp = () => {
@@ -83,14 +95,26 @@ export function VideoSelectionOverlay({ bound, visible }: Props) {
     };
   };
 
+  // Cropped clip: the box hugs the visible (cropped) part, not the old size.
+  let box = bound;
+  if (crop) {
+    const [cx, cy, cw, ch] = crop.split(",").map(Number);
+    box = {
+      x: bound.x + cx * bound.w,
+      y: bound.y + cy * bound.h,
+      w: cw * bound.w,
+      h: ch * bound.h,
+    };
+  }
+
   return (
     <div
       className="video-select-box"
       style={{
-        left: `${bound.x * 100}%`,
-        top: `${bound.y * 100}%`,
-        width: `${bound.w * 100}%`,
-        height: `${bound.h * 100}%`,
+        left: `${box.x * 100}%`,
+        top: `${box.y * 100}%`,
+        width: `${box.w * 100}%`,
+        height: `${box.h * 100}%`,
       }}
     >
       {(["tl", "tr", "bl", "br"] as Corner[]).map((c) => (
