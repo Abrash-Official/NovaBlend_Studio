@@ -1423,9 +1423,14 @@ export function Timeline() {
                     !!clip.hasAudio &&
                     (clip.trackKind === "audio" ||
                       (clip.trackKind === "video" && !isStillClip(clip)));
-                  const thumb = mediaItem?.thumbPath
-                    ? convertFileSrc(mediaItem.thumbPath)
-                    : undefined;
+                  // Freeze frames / images have no thumbnail file, only the
+                  // still itself: show that (the clip was an empty box).
+                  const thumbFile =
+                    mediaItem?.thumbPath ||
+                    (isStillClip(clip)
+                      ? clip.stillPath || mediaItem?.stillPath
+                      : undefined);
+                  const thumb = thumbFile ? convertFileSrc(thumbFile) : undefined;
                   const kfTimes = collectKeyframeTimes(clip);
                   const innerW = Math.max(0, width - handleW * 2);
                   const filmH = showWave
