@@ -514,6 +514,28 @@ function saveMagnetPref(v: boolean) {
 }
 
 /**
+ * Delete clips and close the hole they leave (ripple delete, like CapCut):
+ * every later clip on the SAME track slides left by the deleted length, so
+ * 1 | 2 | 3 minus 2 becomes 1 | 3. Gaps that were already there are kept, and
+ * other tracks don't move.
+ */
+function rippleRemove(clips: TimelineClip[], ids: Set<string>): TimelineClip[] {
+  const removed = clips.filter((c) => ids.has(c.id));
+  if (!removed.length) return clips;
+  return clips
+    .filter((c) => !ids.has(c.id))
+    .map((c) => {
+      let shift = 0;
+      for (const r of removed) {
+        if (r.trackIndex === c.trackIndex && r.start + r.duration <= c.start + 0.001) {
+          shift += r.duration;
+        }
+      }
+      return shift > 0 ? { ...c, start: Math.max(0, c.start - shift) } : c;
+    });
+}
+
+/**
  * Every selected clip id: the Ctrl+click selection (or just the primary clip),
  * expanded to whole groups. Code that only sets `selectedClipId` still works.
  */
@@ -1531,7 +1553,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
     const gone = new Set(ids.filter((x) => !s.isClipLocked(x)));
     set((st) => ({
-      clips: st.clips.filter((c) => !gone.has(c.id)),
+      clips: rippleRemove(st.clips, gone),
       selectedClipId: null,
       selectedClipIds: [],
       status: gone.size < ids.length ? `Removed ${gone.size} clips (locked tracks kept)` : `Removed ${gone.size} clips`,
@@ -1545,7 +1567,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       return;
     }
     set((s) => ({
-      clips: s.clips.filter((c) => c.id !== id),
+      clips: rippleRemove(s.clips, new Set([id])),
       selectedClipId: s.selectedClipId === id ? null : s.selectedClipId,
       status: "Clip removed",
       dirty: true,

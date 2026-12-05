@@ -1118,6 +1118,66 @@ export function PreviewPlayer() {
         });
       }
 
+      // Pre-roll: while playing, get the NEXT clip's video element loaded and
+      // parked on its first frame (paused, hidden) before the playhead reaches
+      // it. Before this, the element for the piece after a split was created
+      // and seeked only at the cut, so playback stalled at every cut.
+      if (playing) {
+        const upcoming = state.clips
+          .filter(
+            (c) =>
+              c.trackKind === "video" &&
+              !isStillClip(c) &&
+              !activeIds.has(c.id) &&
+              c.start > ph &&
+              c.start - ph < 1.5 &&
+              !state.tracks.find((t) => t.index === c.trackIndex)?.hidden,
+          )
+          .sort((a, b) => a.start - b.start)
+          .slice(0, 2);
+        const bottomTrackIndex = Math.max(
+          -1,
+          ...state.tracks.filter((t) => t.kind === "video" && !t.hidden).map((t) => t.index),
+        );
+        for (const c of upcoming) {
+          const mi = state.media.find((m) => m.id === c.mediaId);
+          const orig = c.mediaPath || mi?.path || "";
+          let psrc = c.previewPath || mi?.previewPath || orig;
+          if (!psrc) continue;
+          if (
+            orig &&
+            psrc !== orig &&
+            ((/_head\.mp4$/i.test(psrc) && c.inPoint > 58) ||
+              c.inPoint > (previewFileDuration.get(psrc) ?? Infinity) - 0.25)
+          ) {
+            psrc = orig;
+          }
+          const r = Math.min(16, Math.max(0.0625, c.effects.speed || 1));
+          // The Blur background has its own element per clip (bottom track only).
+          const keys =
+            state.backgroundBlur && c.trackIndex === bottomTrackIndex ? [c.id, `${c.id}__blur`] : [c.id];
+          for (const key of keys) {
+            const v = await ensureVideo(key, psrc);
+            if (cancelled) return;
+            if (Math.abs(v.playbackRate - r) > 0.001) {
+              try {
+                v.playbackRate = r;
+              } catch {
+                /* ignore */
+              }
+            }
+            if (!v.paused) v.pause();
+            if (v.readyState >= 1 && !v.seeking && Math.abs((v.currentTime || 0) - c.inPoint) > 0.04) {
+              try {
+                v.currentTime = c.inPoint;
+              } catch {
+                /* ignore */
+              }
+            }
+          }
+        }
+      }
+
       for (const [id, el] of vignetteEls) {
         if (!vignetteKeep.has(id)) el.style.display = "none";
       }
