@@ -132,6 +132,12 @@ async fn export_timeline(app: AppHandle, request: ExportRequest) -> Result<Ffmpe
     .map_err(|e| format!("export task failed: {e}"))?
 }
 
+/// Stop the running export (kills its FFmpeg, no CPU retry).
+#[tauri::command]
+fn cancel_export() -> bool {
+    ffmpeg_engine::cancel_export()
+}
+
 #[tauri::command]
 async fn extract_audio(app: AppHandle, request: ExportRequest) -> Result<FfmpegResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -211,6 +217,7 @@ pub fn run() {
             resolve_media_url,
             get_waveform_window,
             export_timeline,
+            cancel_export,
             extract_audio,
             split_hint,
             create_freeze_clip,

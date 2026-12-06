@@ -6,6 +6,9 @@
  *  - Scoped adjustment (`adjustTrackId` set): applies to video on that track
  *    only. Created from a video clip's Adjust tab, it initially spans that clip.
  *    Track ids are stable, so splitting / moving clips along the track keeps it.
+ *    Where its track has NO video at that moment (e.g. the edit continues on
+ *    another track after a split), it applies to the video shown under it,
+ *    like a global one — otherwise that part of the layer did nothing.
  *  - Global adjustment (no `adjustTrackId`, or its track was deleted): applies
  *    to every video clip under it.
  *
@@ -40,6 +43,15 @@ function isScoped(adj: TimelineClip, tracks: Track[]) {
   return !!adj.adjustTrackId && tracks.some((t) => t.id === adj.adjustTrackId);
 }
 
+/** True when the adjustment's target track shows a video clip at time t. */
+function scopeTrackHasVideoAt(clips: TimelineClip[], tracks: Track[], trackId: string, t: number) {
+  const tr = tracks.find((x) => x.id === trackId);
+  if (!tr || tr.hidden) return false;
+  return clips.some(
+    (v) => v.trackKind === "video" && v.trackIndex === tr.index && t >= v.start && t < v.start + v.duration,
+  );
+}
+
 /** Adjustment clips active at time t that apply to this video clip, newest last. */
 export function adjustLayersAt(
   clips: TimelineClip[],
@@ -53,7 +65,9 @@ export function adjustLayersAt(
     if (t < c.start || t >= c.start + c.duration) return false;
     if (trackOf(tracks, c.trackIndex)?.hidden) return false;
     if (!gradeIsActive(c.effects.grade)) return false;
-    return adjustAppliesToTrack(c, vTrack, tracks);
+    if (adjustAppliesToTrack(c, vTrack, tracks)) return true;
+    // Its own track is empty here → act on whatever video is showing.
+    return !scopeTrackHasVideoAt(clips, tracks, c.adjustTrackId!, t);
   });
 }
 
@@ -85,7 +99,9 @@ export function gradeSpansFor(clips: TimelineClip[], tracks: Track[], videoClip:
   const b = videoClip.start + videoClip.duration;
   const cuts = new Set<number>([a, b]);
   for (const c of clips) {
-    if (!isAdjustClip(c)) continue;
+    // Adjustment ends, and video clip ends (a scoped layer switches between
+    // "its track" and "what's showing" where its track's clips start / stop).
+    if (!isAdjustClip(c) && c.trackKind !== "video") continue;
     for (const x of [c.start, c.start + c.duration]) if (x > a && x < b) cuts.add(x);
   }
   const sorted = [...cuts].sort((x, y) => x - y);

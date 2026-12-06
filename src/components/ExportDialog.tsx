@@ -2,9 +2,11 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { gradeSpansFor, isAdjustClip, type GradeSpan } from "../lib/adjustLayers";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
+import { IconClose } from "./Icons";
 import { useEditorStore } from "../store/editorStore";
 import { AspectRatioId, ExportFps } from "../types/editor";
-import { exportTimeline } from "../lib/api";
+import { cancelExport, exportTimeline } from "../lib/api";
 
 type ResPreset = "720" | "1080" | "2k" | "4k" | "custom";
 
@@ -184,6 +186,11 @@ export function ExportDialog() {
       setShowExportDialog(false);
     } catch (e) {
       const raw = String(e);
+      if (/Export cancelled/i.test(raw)) {
+        setExportProgress(0, 0, "");
+        setStatus("Export cancelled");
+        return;
+      }
       setStatus(`Export failed: ${raw.slice(0, 220)}`);
       window.alert(`Export failed\n\n${raw.slice(0, 1800)}`);
     } finally {
@@ -191,104 +198,149 @@ export function ExportDialog() {
     }
   }
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
-      <div
-        className="w-full max-w-md border border-[var(--line)] bg-[var(--bg-1)] shadow-xl"
-        style={{ borderRadius: "var(--radius)" }}
-      >
-        <div className="flex items-center justify-between border-b border-[var(--line)] px-4 py-3">
+  const timelineSeconds = clips.reduce((m, c) => Math.max(m, c.start + c.duration), 0);
+  const fmtDur = (s: number) => {
+    const t = Math.max(0, Math.round(s));
+    return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+  };
+  const presets: [ResPreset, string][] = [
+    ["720", "720p"],
+    ["1080", "1080p"],
+    ["2k", "2K"],
+    ["4k", "4K"],
+    ["custom", "Custom"],
+  ];
+
+  // Portal to <body>: inside the editor layout the timeline ruler / playhead
+  // were drawn on top of the dialog and hid part of it.
+  return createPortal(
+    <div
+      className="export-dialog-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !exporting) setShowExportDialog(false);
+      }}
+    >
+      <div className="export-dialog" role="dialog" aria-label="Export video">
+        <div className="export-dialog-head">
           <div>
-            <div className="text-sm font-semibold">Export Video</div>
-            <div className="text-[11px] text-[var(--muted)]">
-              Choose frame rate and resolution, then export
-            </div>
+            <div className="export-dialog-title">Export video</div>
+            <div className="export-dialog-sub">{projectName || "Untitled project"}</div>
           </div>
           <button
-            className="btn btn-ghost"
+            type="button"
+            className="export-dialog-x"
+            title="Close"
             disabled={exporting}
             onClick={() => setShowExportDialog(false)}
           >
-            Close
+            <IconClose size={16} />
           </button>
         </div>
 
-        <div className="space-y-4 px-4 py-4">
-          <div>
-            <div className="field-label">Frame rate (FPS)</div>
-            <div className="flex gap-2">
+        <div className="export-dialog-body">
+          <section>
+            <div className="field-label">Resolution</div>
+            <div className="export-options cols-5">
+              {presets.map(([id, label]) => {
+                const sz = id === "custom" ? null : sizeFromPreset(aspect, id);
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`export-option${resPreset === id ? " on" : ""}`}
+                    disabled={exporting}
+                    onClick={() => setResPreset(id)}
+                  >
+                    <span className="export-option-main">{label}</span>
+                    <span className="export-option-sub">
+                      {sz ? `${sz.width}×${sz.height}` : "Any size"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {resPreset === "custom" && (
+              <div className="export-custom">
+                <label>
+                  <span>Width</span>
+                  <input
+                    className="toolbar-select"
+                    type="number"
+                    min={16}
+                    step={2}
+                    value={customW}
+                    disabled={exporting}
+                    onChange={(e) => setCustomW(Number(e.target.value) || 16)}
+                  />
+                </label>
+                <span className="export-custom-x">×</span>
+                <label>
+                  <span>Height</span>
+                  <input
+                    className="toolbar-select"
+                    type="number"
+                    min={16}
+                    step={2}
+                    value={customH}
+                    disabled={exporting}
+                    onChange={(e) => setCustomH(Number(e.target.value) || 16)}
+                  />
+                </label>
+              </div>
+            )}
+          </section>
+
+          <section>
+            <div className="field-label">Frame rate</div>
+            <div className="export-options cols-3">
               {([25, 30, 60] as ExportFps[]).map((v) => (
                 <button
                   key={v}
-                  className={`btn flex-1 ${localFps === v ? "btn-accent" : ""}`}
+                  type="button"
+                  className={`export-option${localFps === v ? " on" : ""}`}
                   disabled={exporting}
                   onClick={() => setLocalFps(v)}
                 >
-                  {v} fps
+                  <span className="export-option-main">{v} fps</span>
+                  <span className="export-option-sub">
+                    {v === 25 ? "PAL / film" : v === 30 ? "Standard" : "Smooth"}
+                  </span>
                 </button>
               ))}
             </div>
-          </div>
+          </section>
 
-          <div>
-            <div className="field-label">Resolution</div>
-            <div className="grid grid-cols-5 gap-1.5">
-              {(
-                [
-                  ["720", "720p"],
-                  ["1080", "1080p"],
-                  ["2k", "2K"],
-                  ["4k", "4K"],
-                  ["custom", "Custom"],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  className={`btn ${resPreset === id ? "btn-accent" : ""}`}
-                  disabled={exporting}
-                  onClick={() => setResPreset(id)}
-                >
-                  {label}
-                </button>
-              ))}
+          <div className="export-summary">
+            <div>
+              <span>Output</span>
+              <b>
+                {previewSize.width}×{previewSize.height}
+              </b>
             </div>
-            {resPreset === "custom" && (
-              <div className="mt-2 flex items-center gap-2">
-                <input
-                  className="toolbar-select w-24"
-                  type="number"
-                  min={16}
-                  step={2}
-                  value={customW}
-                  disabled={exporting}
-                  onChange={(e) => setCustomW(Number(e.target.value) || 16)}
-                />
-                <span className="text-[var(--muted)]">×</span>
-                <input
-                  className="toolbar-select w-24"
-                  type="number"
-                  min={16}
-                  step={2}
-                  value={customH}
-                  disabled={exporting}
-                  onChange={(e) => setCustomH(Number(e.target.value) || 16)}
-                />
-              </div>
-            )}
-            <div className="mt-2 text-[11px] text-[var(--muted)]">
-              Output: {previewSize.width}×{previewSize.height} · {localFps} fps · aspect {aspect}
+            <div>
+              <span>Frame rate</span>
+              <b>{localFps} fps</b>
+            </div>
+            <div>
+              <span>Aspect</span>
+              <b>{aspect}</b>
+            </div>
+            <div>
+              <span>Length</span>
+              <b>{fmtDur(timelineSeconds)}</b>
+            </div>
+            <div>
+              <span>Format</span>
+              <b>MP4 · H.264</b>
             </div>
           </div>
 
           {exporting && (
-            <div
-              className="space-y-1.5 border border-[var(--line)] bg-[var(--bg-2)] p-3"
-              style={{ borderRadius: "var(--radius)" }}
-            >
-              <div className="flex justify-between text-[11px]">
-                <span className="text-[var(--warn)]">{exportMessage || "Exporting…"}</span>
-                <span className="font-[var(--font-mono)]">
-                  {exportPercent.toFixed(0)}% · ETA {formatEta(exportEtaSeconds)}
+            <div className="export-progress">
+              <div className="export-progress-row">
+                <span>{exportMessage || "Exporting…"}</span>
+                <span className="export-progress-num">
+                  {exportPercent.toFixed(0)}% · {formatEta(exportEtaSeconds)} left
                 </span>
               </div>
               <div className="progress-track">
@@ -301,19 +353,32 @@ export function ExportDialog() {
           )}
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-[var(--line)] px-4 py-3">
+        <div className="export-dialog-foot">
           <button
+            type="button"
             className="btn"
-            disabled={exporting}
-            onClick={() => setShowExportDialog(false)}
+            onClick={() => {
+              if (exporting) {
+                setStatus("Cancelling export…");
+                void cancelExport();
+              } else {
+                setShowExportDialog(false);
+              }
+            }}
           >
-            Cancel
+            {exporting ? "Stop export" : "Cancel"}
           </button>
-          <button className="btn btn-accent" disabled={exporting} onClick={startExport}>
-            {exporting ? "Exporting…" : "Start Export"}
+          <button
+            type="button"
+            className="btn btn-accent export-start"
+            disabled={exporting}
+            onClick={startExport}
+          >
+            {exporting ? "Exporting…" : "Export"}
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

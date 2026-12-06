@@ -197,6 +197,11 @@ export async function probeMedia(path: string) {
   return invoke<MediaProbe>("probe_media", { path });
 }
 
+/** Stop the running export (its FFmpeg is killed; no CPU retry). */
+export async function cancelExport(): Promise<boolean> {
+  return invoke<boolean>("cancel_export");
+}
+
 export async function exportTimeline(args: {
   clips: TimelineClip[];
   outputPath: string;

@@ -432,6 +432,18 @@ pub struct ExportRequest {
     pub fps: f64,
     pub background_blur: bool,
     pub audio_extract_only: bool,
+    /// Internal (piece-wise export): render picture only, no audio.
+    #[serde(default)]
+    pub video_only: bool,
+    /// Internal: exact output length (a piece may end in an empty gap).
+    #[serde(default)]
+    pub duration_override: Option<f64>,
+    /// Internal: the one clip that gets the blurred background plate.
+    #[serde(default)]
+    pub blur_plate_clip: Option<String>,
+    /// Internal: skip the NVENC try once it is known to fail.
+    #[serde(default)]
+    pub force_cpu: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -714,6 +726,66 @@ fn lerp_keyframes(keys: &[Keyframe], t: f64, fallback: f64) -> f64 {
     fallback
 }
 
+/// Scale keyframes that really change → (FFmpeg expression of clip time
+/// `it`, smallest value). None when the scale is constant.
+fn scale_kf_expr(keys: &[Keyframe]) -> Option<(String, f64)> {
+    if keys.len() < 2 {
+        return None;
+    }
+    let mut k = keys.to_vec();
+    k.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+    let vmin = k.iter().map(|x| x.value).fold(f64::INFINITY, f64::min).max(0.05);
+    let vmax = k.iter().map(|x| x.value).fold(f64::NEG_INFINITY, f64::max);
+    if vmax - vmin < 0.001 {
+        return None;
+    }
+    let last = k[k.len() - 1].value.max(0.05);
+    let mut expr = format!("{last}");
+    for i in (0..k.len() - 1).rev() {
+        let (a, b) = (&k[i], &k[i + 1]);
+        let span = (b.time - a.time).max(1e-6);
+        expr = format!(
+            "if(lt(it\\,{bt})\\,{av}+({dv})*(it-{at})/{span}\\,{expr})",
+            bt = b.time,
+            av = a.value.max(0.05),
+            dv = b.value.max(0.05) - a.value.max(0.05),
+            at = a.time,
+        );
+    }
+    expr = format!("if(lt(it\\,{t0})\\,{v0}\\,{expr})", t0 = k[0].time, v0 = k[0].value.max(0.05));
+    Some((expr, vmin))
+}
+
+/// Animated zoom (scale keyframes): `src` is the clip already fitted and
+/// scaled to its smallest keyframe value. It is placed on a transparent
+/// canvas, then zoompan zooms that canvas around the clip's centre per frame
+/// (a filter's output size can't change mid-stream, so scale can't animate).
+#[allow(clippy::too_many_arguments)]
+fn push_zoom_layer(
+    parts: &mut Vec<String>,
+    src: &str,
+    out: &str,
+    w: u32,
+    h: u32,
+    fps: f64,
+    pos_x: f64,
+    pos_y: f64,
+    dur: f64,
+    expr: &str,
+    vmin: f64,
+) {
+    let cx = w as f64 * (0.5 + pos_x);
+    let cy = h as f64 * (0.5 + pos_y);
+    parts.push(format!(
+        "color=c=black@0:s={w}x{h}:r={fps}:d={d:.4},format=rgba[{out}cv]",
+        d = dur + 0.5
+    ));
+    parts.push(format!(
+        "[{out}cv][{src}]overlay=x=(W-w)/2+W*{pos_x}:y=(H-h)/2+H*{pos_y}:format=auto:shortest=1,fps={fps},\
+zoompan=z='max(1\\,({expr})/{vmin})':x='{cx}-{cx}/zoom':y='{cy}-{cy}/zoom':d=1:s={w}x{h}:fps={fps},format=rgba[{out}]"
+    ));
+}
+
 static GRADE_LABEL_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Write a baked grade LUT to the temp dir (deduplicated by content hash) and
@@ -856,7 +928,12 @@ fn effect_filters(fx: &ClipEffects, clip_duration: f64) -> Vec<String> {
     let ch = fx.crop_h.clamp(0.05, 1.0);
     let cx = fx.crop_x.clamp(0.0, 1.0 - cw);
     let cy = fx.crop_y.clamp(0.0, 1.0 - ch);
-    if (cw - 1.0).abs() > 0.001 || (ch - 1.0).abs() > 0.001 || cx > 0.001 || cy > 0.001 {
+    // With the mask on, the preview keeps the full frame (same size and
+    // place) and only hides what is outside the box (CSS clip-path). The mask
+    // below does that; cropping here too cut the picture twice.
+    if !fx.mask_enabled
+        && ((cw - 1.0).abs() > 0.001 || (ch - 1.0).abs() > 0.001 || cx > 0.001 || cy > 0.001)
+    {
         filters.push(format!(
             "crop=iw*{cw}:ih*{ch}:iw*{cx}:ih*{cy}"
         ));
@@ -1032,10 +1109,10 @@ fn effect_filters_tail(
 
     if fx.mask_enabled {
         let feather = fx.mask_feather.clamp(0.0, 50.0);
-        let x = fx.crop_x.clamp(0.0, 0.45);
-        let y = fx.crop_y.clamp(0.0, 0.45);
-        let w = fx.crop_w.clamp(0.1, 1.0);
-        let h = fx.crop_h.clamp(0.1, 1.0);
+        let w = fx.crop_w.clamp(0.02, 1.0);
+        let h = fx.crop_h.clamp(0.02, 1.0);
+        let x = fx.crop_x.clamp(0.0, 1.0 - w);
+        let y = fx.crop_y.clamp(0.0, 1.0 - h);
         if fx.mask_shape == "circle" {
             // Elliptical alpha window using crop rect as bounds
             filters.push(format!(
@@ -1135,13 +1212,18 @@ fn audio_filters(fx: &ClipEffects) -> Vec<String> {
     filters
 }
 
+/// Text for `text='...'` in a filtergraph. Inside the quotes the graph parser
+/// keeps everything literally; drawtext then unescapes `\\` and `\:`.
+/// - a real newline stays a newline (the old `\n` became the letter "n"),
+/// - `'` would end the quotes, so it becomes a typographic apostrophe,
+/// - `%` is literal because the filter runs with expansion=none,
+/// - trailing blank lines are dropped (they shifted the text up).
 fn escape_drawtext(s: &str) -> String {
-    s.replace('\\', "\\\\")
+    s.replace('\r', "")
+        .trim_end()
+        .replace('\\', "\\\\")
         .replace(':', "\\:")
-        .replace('\'', "\\'")
-        .replace('%', "%%")
-        .replace('\n', "\\n")
-        .replace('\r', "")
+        .replace('\'', "\u{2019}")
 }
 
 fn css_color_to_ffmpeg(color: &str) -> String {
@@ -1195,9 +1277,11 @@ fn resolve_fontfile(family: &str) -> Option<String> {
     for name in candidates {
         let p = fonts.join(name);
         if p.exists() {
-            // FFmpeg on Windows wants escaped drive path: C\:/Windows/Fonts/arial.ttf
+            // Quoted + escaped drive colon: 'C\:/Windows/Fonts/arial.ttf'.
+            // Unquoted, the graph parser ate the backslash and split the
+            // option at "C:" -> "No option name near '/Windows/Fonts/...'".
             let s = p.to_string_lossy().replace('\\', "/");
-            return Some(s.replace(':', "\\:"));
+            return Some(format!("'{}'", s.replace(':', "\\:")));
         }
     }
     None
@@ -1227,6 +1311,7 @@ fn build_drawtext_filter(text: &TextStyle, w: u32, h: u32, enable_start: f64, en
     if let Some(fontfile) = resolve_fontfile(&text.font_family) {
         parts.push(format!("fontfile={fontfile}"));
     }
+    parts.push("expansion=none".into());
     parts.push(format!("text='{content}'"));
     parts.push(format!("fontsize={fontsize}"));
     parts.push(format!("fontcolor={fontcolor}@{alpha}"));
@@ -1261,8 +1346,8 @@ fn build_drawtext_filter(text: &TextStyle, w: u32, h: u32, enable_start: f64, en
     format!("drawtext={}", parts.join(":"))
 }
 
-pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResult, String> {
-    if req.clips.is_empty() {
+fn export_single(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResult, String> {
+    if req.clips.is_empty() && !req.video_only {
         return Err("Timeline is empty.".into());
     }
 
@@ -1302,15 +1387,14 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
             input_map.push((path, c.is_still));
         }
     }
-    for (p, is_still) in &input_map {
-        if *is_still {
-            args.extend(["-loop".into(), "1".into(), "-t".into(), "600".into()]);
-        }
-        args.push("-i".into());
-        args.push(p.clone());
-    }
-
     if req.audio_extract_only {
+        for (p, is_still) in &input_map {
+            if *is_still {
+                args.extend(["-loop".into(), "1".into(), "-t".into(), "600".into()]);
+            }
+            args.push("-i".into());
+            args.push(p.clone());
+        }
         // Extract first clip audio
         let c = &clips[0];
         let idx = input_map
@@ -1335,6 +1419,54 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
         return run_ffmpeg(app, &ffmpeg, &args, &req.output_path, "libmp3lame", dur, false);
     }
 
+    // One input PER CLIP, opened at the clip's own start (-ss before -i is a
+    // fast keyframe seek + exact trim). Before, every clip of a file shared one
+    // input and cut its part with trim=start=…: FFmpeg then decoded the whole
+    // file from 0 and kept every decoded frame in memory until each clip
+    // needed it (15-min HEVC source cut into many clips → 4 GB RAM, stuck at
+    // 1 %). Decoder threads per input are capped so many inputs stay light.
+    let mut clip_input: Vec<Option<usize>> = vec![None; clips.len()];
+    let mut n_inputs = 0usize;
+    for (ci, c) in clips.iter().enumerate() {
+        if c.track_kind == "text" || (req.video_only && c.track_kind != "video") {
+            continue;
+        }
+        let path = if c.is_still {
+            c.still_path
+                .clone()
+                .filter(|p| !p.trim().is_empty())
+                .unwrap_or_else(|| c.media_path.clone())
+        } else {
+            c.media_path.clone()
+        };
+        if path.trim().is_empty() {
+            continue;
+        }
+        if c.is_still {
+            let len = c.duration.max(0.05) + 1.0;
+            args.extend([
+                "-loop".into(),
+                "1".into(),
+                "-t".into(),
+                format!("{len:.3}"),
+            ]);
+        } else {
+            let len = (c.out_point - c.in_point).abs().max(0.05) + 0.5;
+            args.extend([
+                "-threads".into(),
+                "2".into(),
+                "-ss".into(),
+                format!("{:.4}", c.in_point.max(0.0)),
+                "-t".into(),
+                format!("{len:.4}"),
+            ]);
+        }
+        args.push("-i".into());
+        args.push(path);
+        clip_input[ci] = Some(n_inputs);
+        n_inputs += 1;
+    }
+
     // Build filter_complex
     let mut filter_parts: Vec<String> = Vec::new();
     let mut video_labels: Vec<(String, f64, f64, usize, ClipEffects)> = Vec::new();
@@ -1356,18 +1488,9 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
         if clip.track_kind == "text" {
             continue;
         }
-        let input_path = if clip.is_still {
-            clip.still_path
-                .clone()
-                .filter(|p| !p.trim().is_empty())
-                .unwrap_or_else(|| clip.media_path.clone())
-        } else {
-            clip.media_path.clone()
+        let Some(in_idx) = clip_input[ci] else {
+            continue;
         };
-        let in_idx = input_map
-            .iter()
-            .position(|(p, _)| p == &input_path)
-            .unwrap_or(0);
         let trim_dur = (clip.out_point - clip.in_point).abs().max(0.05);
         let speed = clip.effects.speed.clamp(0.1, 8.0);
         let out_dur = if clip.is_still {
@@ -1388,7 +1511,8 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
                 } else {
                     vec![
                         format!("[{in_idx}:v]"),
-                        format!("trim=start={}:duration={}", clip.in_point, trim_dur),
+                        // Input already starts at in_point (-ss).
+                        format!("trim=duration={}", trim_dur),
                         "setpts=PTS-STARTPTS".into(),
                     ]
                 };
@@ -1400,11 +1524,22 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
                         .max(0.05);
                 let pos_x = clip.effects.pos_x.clamp(-1.0, 1.0);
                 let pos_y = clip.effects.pos_y.clamp(-1.0, 1.0);
+                // Zoom animation from scale keyframes (was: one fixed value).
+                let kf_zoom = scale_kf_expr(&clip.effects.scale_keyframes);
 
                 // Only one blur plate, under every other layer (back track / first owner)
-                let use_blur_plate = req.background_blur
-                    && !blur_plate_used
-                    && clip.track_index == max_video_track;
+                // Like the preview: the clip on the back-most track at that
+                // moment gets the blurred plate. Before, only the FIRST clip of
+                // the whole export got one, the rest were on black.
+                let clip_e = clip_end(clip);
+                let is_bottom = !clips.iter().any(|o| {
+                    o.track_kind == "video"
+                        && o.track_index > clip.track_index
+                        && o.start < clip_e - 0.01
+                        && clip_end(o) > clip.start + 0.01
+                });
+                let _ = (blur_plate_used, max_video_track, &req.blur_plate_clip);
+                let use_blur_plate = req.background_blur && is_bottom;
 
                 if use_blur_plate {
                     blur_plate_used = true;
@@ -1413,20 +1548,49 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
                     let fg = format!("fg{ci}");
                     let bg = format!("bg{ci}");
                     let composed = format!("vc{ci}");
+                    if clip.effects.mask_enabled && chain.len() >= 3 {
+                        // The preview blurs the WHOLE frame behind a masked
+                        // clip; blurring the masked (mostly transparent)
+                        // picture left the plate nearly black.
+                        filter_parts.push(format!(
+                            "{}{},{},split=2[mk{ci}a][mk{ci}b]",
+                            chain[0], chain[1], chain[2]
+                        ));
+                        let mut main = vec![format!("[mk{ci}a]")];
+                        main.extend(chain[3..].iter().cloned());
+                        filter_parts.push(format!("{}{}[{fg}raw]", main[0], main[1..].join(",")));
+                        let mut plain = clip.effects.clone();
+                        plain.mask_enabled = false;
+                        plain.crop_x = 0.0;
+                        plain.crop_y = 0.0;
+                        plain.crop_w = 1.0;
+                        plain.crop_h = 1.0;
+                        let mut bgc = effect_filters(&plain, out_dur);
+                        if bgc.is_empty() {
+                            bgc.push("null".into());
+                        }
+                        filter_parts.push(format!("[mk{ci}b]{}[{bg}raw]", bgc.join(",")));
+                    } else {
+                        filter_parts.push(format!(
+                            "{}{}[{vlabel}]",
+                            chain[0],
+                            chain[1..].join(",")
+                        ));
+                        filter_parts.push(format!("[{vlabel}]split=2[{fg}raw][{bg}raw]"));
+                    }
+                    // Blur at quarter size, then scale up: looks the same,
+                    // ~10x cheaper than a full-size 2K/4K gaussian per frame.
+                    let qw = ((w / 4).max(2) / 2) * 2;
+                    let qh = ((h / 4).max(2) / 2) * 2;
                     filter_parts.push(format!(
-                        "{}{}[{vlabel}]",
-                        chain[0],
-                        chain[1..].join(",")
-                    ));
-                    filter_parts.push(format!("[{vlabel}]split=2[{fg}raw][{bg}raw]"));
-                    filter_parts.push(format!(
-                        "[{bg}raw]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},gblur=sigma=18,eq=brightness=-0.15[{bg}]"
+                        "[{bg}raw]scale={qw}:{qh}:force_original_aspect_ratio=increase,crop={qw}:{qh},gblur=sigma=4.5,eq=brightness=-0.15,scale={w}:{h}:flags=bilinear[{bg}]"
                     ));
                     let mut fg_chain = format!(
                         "[{fg}raw]scale={w}:{h}:force_original_aspect_ratio=decrease"
                     );
-                    if (user_scale - 1.0).abs() > 0.001 {
-                        fg_chain.push_str(&format!(",scale=iw*{user_scale}:ih*{user_scale}"));
+                    let fg_scale = kf_zoom.as_ref().map(|z| z.1).unwrap_or(user_scale);
+                    if (fg_scale - 1.0).abs() > 0.001 {
+                        fg_chain.push_str(&format!(",scale=iw*{fg_scale}:ih*{fg_scale}"));
                     }
                     fg_chain.push_str(&format!(",setsar=1,format=rgba[{fg}]"));
                     filter_parts.push(fg_chain);
@@ -1448,6 +1612,14 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
                     if animated {
                         filter_parts.push(format!(
                             "[{bg}][{fg}an]overlay=x=-2:y=-2,format=rgba[{composed}]"
+                        ));
+                    } else if let Some((expr, vmin)) = &kf_zoom {
+                        let z = format!("{fg}kz");
+                        push_zoom_layer(
+                            &mut filter_parts, &fg, &z, w, h, fps, pos_x, pos_y, out_dur, expr, *vmin,
+                        );
+                        filter_parts.push(format!(
+                            "[{bg}][{z}]overlay=0:0,format=rgba[{composed}]"
                         ));
                     } else {
                         filter_parts.push(format!(
@@ -1493,8 +1665,9 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
                     chain.push(format!(
                         "scale={w}:{h}:force_original_aspect_ratio=decrease"
                     ));
-                    if (user_scale - 1.0).abs() > 0.001 {
-                        chain.push(format!("scale=iw*{user_scale}:ih*{user_scale}"));
+                    let layer_scale = kf_zoom.as_ref().map(|z| z.1).unwrap_or(user_scale);
+                    if (layer_scale - 1.0).abs() > 0.001 {
+                        chain.push(format!("scale=iw*{layer_scale}:ih*{layer_scale}"));
                     }
                     chain.push("setsar=1".into());
                     chain.push("format=rgba".into());
@@ -1518,14 +1691,37 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
                             out_dur,
                         )
                     });
-                    let src = if animated { format!("v{ci}an") } else { raw };
+                    let zoomed = !animated && kf_zoom.is_some();
+                    if zoomed {
+                        let (expr, vmin) = kf_zoom.as_ref().unwrap();
+                        push_zoom_layer(
+                            &mut filter_parts,
+                            &raw,
+                            &format!("v{ci}kz"),
+                            w,
+                            h,
+                            fps,
+                            pos_x,
+                            pos_y,
+                            out_dur,
+                            expr,
+                            *vmin,
+                        );
+                    }
+                    let src = if animated {
+                        format!("v{ci}an")
+                    } else if zoomed {
+                        format!("v{ci}kz")
+                    } else {
+                        raw
+                    };
                     if clip.start > 0.001 {
                         filter_parts.push(format!("[{src}]setpts=PTS+{}/TB[{label}]", clip.start));
                     } else {
                         filter_parts.push(format!("[{src}]null[{label}]"));
                     }
                     let mut fx = clip.effects.clone();
-                    if animated {
+                    if animated || zoomed {
                         fx.pos_x = 0.0;
                         fx.pos_y = 0.0;
                     }
@@ -1536,12 +1732,13 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
             // Embedded audio from video clips + dedicated audio-track clips.
             // Only when the source actually has an audio stream (not freeze stills).
             if !clip.is_still
+                && !req.video_only
                 && clip.has_audio
                 && (clip.track_kind == "audio" || clip.track_kind == "video")
             {
                 let mut a_chain = vec![
                     format!("[{in_idx}:a]"),
-                    format!("atrim=start={}:duration={}", clip.in_point, trim_dur),
+                    format!("atrim=duration={}", trim_dur),
                     "asetpts=PTS-STARTPTS".into(),
                 ];
                 a_chain.extend(audio_filters(&clip.effects));
@@ -1623,7 +1820,9 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
     let final_v = current;
 
     // Mix audio
-    let final_a = if audio_labels.is_empty() {
+    let final_a = if req.video_only {
+        String::new()
+    } else if audio_labels.is_empty() {
         filter_parts.push("anullsrc=r=48000:cl=stereo:d=36000[aout]".into());
         "aout".to_string()
     } else if audio_labels.len() == 1 {
@@ -1651,33 +1850,43 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
     };
 
     // Total duration from timeline end
-    let total_dur = clips
-        .iter()
-        .map(|c| {
-            let speed = c.effects.speed.clamp(0.1, 8.0);
-            c.start + (c.out_point - c.in_point).abs() / speed
-        })
-        .fold(0.0_f64, f64::max)
-        .max(0.1);
+    let total_dur = req.duration_override.unwrap_or_else(|| timeline_end(&clips)).max(0.05);
 
     let filter_complex = filter_parts.join(";");
-    args.push("-filter_complex".into());
-    args.push(filter_complex);
+    // Long projects make a filtergraph bigger than the Windows command-line
+    // limit (~32 K chars) → pass it as a file (FFmpeg 7+: -/option file).
+    let fc_file = std::env::temp_dir().join(format!(
+        "novablend_fc_{}_{}.txt",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+    std::fs::write(&fc_file, &filter_complex).map_err(|e| format!("write filtergraph: {e}"))?;
+    let _fc_guard = TempFileGuard(fc_file.clone());
+    args.push("-/filter_complex".into());
+    args.push(fc_file.to_string_lossy().to_string());
+    args.extend(["-map".into(), format!("[{final_v}]")]);
+    if req.video_only {
+        args.push("-an".into());
+    } else {
+        args.extend([
+            "-map".into(),
+            format!("[{final_a}]"),
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "192k".into(),
+        ]);
+    }
     args.extend([
-        "-map".into(),
-        format!("[{final_v}]"),
-        "-map".into(),
-        format!("[{final_a}]"),
         "-t".into(),
         format!("{total_dur}"),
         "-r".into(),
         format!("{fps}"),
         "-pix_fmt".into(),
         "yuv420p".into(),
-        "-c:a".into(),
-        "aac".into(),
-        "-b:a".into(),
-        "192k".into(),
         "-movflags".into(),
         "+faststart".into(),
     ]);
@@ -1698,22 +1907,35 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
         req.output_path.clone(),
     ]);
 
-    emit_export_progress(app, 1.0, total_dur, "Starting NVENC export…");
-    match run_ffmpeg(
-        app,
-        &ffmpeg,
-        &nvenc_args,
-        &req.output_path,
-        "h264_nvenc",
-        total_dur,
-        true,
-    ) {
+    if EXPORT_CANCELLED.load(Ordering::SeqCst) {
+        return Err("Export cancelled.".into());
+    }
+    let nvenc_try = if req.force_cpu {
+        Err("NVENC skipped".to_string())
+    } else {
+        emit_export_progress(app, 1.0, total_dur, "Starting NVENC export…");
+        run_ffmpeg(
+            app,
+            &ffmpeg,
+            &nvenc_args,
+            &req.output_path,
+            "h264_nvenc",
+            total_dur,
+            true,
+        )
+    };
+    match nvenc_try {
         Ok(ok) => {
             emit_export_progress(app, 100.0, 0.0, "Export complete");
             Ok(ok)
         }
         Err(nvenc_err) => {
-            emit_export_progress(app, 2.0, total_dur, "NVENC failed — trying CPU…");
+            if EXPORT_CANCELLED.load(Ordering::SeqCst) {
+                return Err("Export cancelled.".into());
+            }
+            if !req.force_cpu {
+                emit_export_progress(app, 2.0, total_dur, "NVENC failed — trying CPU…");
+            }
             let mut cpu_args = args;
             cpu_args.extend([
                 "-c:v".into(),
@@ -1744,6 +1966,9 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
                         output_path: ok.output_path,
                     })
                 }
+                Err(_) if EXPORT_CANCELLED.load(Ordering::SeqCst) => {
+                    Err("Export cancelled.".into())
+                }
                 Err(cpu_err) => Err(format!(
                     "Export failed.\n\nNVENC attempt:\n{}\n\nCPU (libx264) attempt:\n{}",
                     summarize_ffmpeg_error(&nvenc_err),
@@ -1752,6 +1977,339 @@ pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResu
             }
         }
     }
+}
+
+fn clip_end(c: &TimelineClip) -> f64 {
+    if c.is_still || c.track_kind == "text" {
+        return c.start + c.duration.max(0.0);
+    }
+    let speed = c.effects.speed.clamp(0.1, 8.0);
+    c.start + (c.out_point - c.in_point).abs() / speed
+}
+
+fn timeline_end(clips: &[TimelineClip]) -> f64 {
+    clips.iter().map(clip_end).fold(0.0_f64, f64::max).max(0.1)
+}
+
+/// Picture clips (video, image, text) — the ones a piece cut must never split.
+fn is_picture_clip(c: &TimelineClip) -> bool {
+    c.track_kind == "video" || c.track_kind == "text" || c.text.is_some()
+}
+
+/// Split the timeline into pieces at points where no picture clip is cut, so
+/// each piece only opens the few clips it shows. One FFmpeg run over the
+/// whole project opened every clip at once (dozens of 4K decoders → 4–6 GB
+/// RAM, export stuck at 1 %).
+fn plan_pieces(clips: &[TimelineClip], total: f64, fps: f64) -> Vec<(f64, f64)> {
+    const EPS: f64 = 0.002;
+    const MAX_CLIPS: usize = 4;
+    const MAX_SECS: f64 = 20.0;
+    let pics: Vec<(f64, f64)> = clips
+        .iter()
+        .filter(|c| is_picture_clip(c))
+        .map(|c| (c.start, clip_end(c)))
+        .collect();
+    let mut cands: Vec<f64> = pics
+        .iter()
+        .flat_map(|&(a, b)| [a, b])
+        .filter(|&t| t > 0.25 && t < total - 0.25)
+        .collect();
+    cands.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    cands.dedup_by(|a, b| (*a - *b).abs() < EPS);
+    let snap = |t: f64| (t * fps).round() / fps;
+    let mut cuts = vec![0.0];
+    let mut last = 0.0;
+    for t in cands {
+        if pics.iter().any(|&(a, b)| a < t - EPS && b > t + EPS) {
+            continue; // would split a clip
+        }
+        let in_piece = pics.iter().filter(|&&(a, b)| b > last + EPS && a < t - EPS).count();
+        if in_piece >= MAX_CLIPS || t - last >= MAX_SECS {
+            let s = snap(t);
+            if s - last > 0.1 {
+                cuts.push(s);
+                last = s;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (i, &a) in cuts.iter().enumerate() {
+        let b = cuts.get(i + 1).copied().unwrap_or(total);
+        if b - a > 0.02 {
+            out.push((a, b));
+        }
+    }
+    out
+}
+
+/// Progress mapping while a multi-step export runs (piece i of n …).
+struct ExportStage {
+    base: f64,
+    span: f64,
+    started: std::time::Instant,
+    label: String,
+}
+static EXPORT_STAGE: Mutex<Option<ExportStage>> = Mutex::new(None);
+
+fn set_stage(base: f64, span: f64, started: std::time::Instant, label: String) {
+    if let Ok(mut g) = EXPORT_STAGE.lock() {
+        *g = Some(ExportStage { base, span, started, label });
+    }
+}
+fn clear_stage() {
+    if let Ok(mut g) = EXPORT_STAGE.lock() {
+        *g = None;
+    }
+}
+
+/// Mix every clip's audio into one AAC file (audio decoders only: light).
+fn export_audio_mix(
+    app: &AppHandle,
+    ffmpeg: &Path,
+    clips: &[TimelineClip],
+    total: f64,
+    out: &str,
+) -> Result<FfmpegResult, String> {
+    let mut args: Vec<String> = vec!["-y".into(), "-hide_banner".into()];
+    let mut parts: Vec<String> = Vec::new();
+    let mut labels: Vec<String> = Vec::new();
+    let mut n = 0usize;
+    for c in clips {
+        if c.is_still
+            || !c.has_audio
+            || !(c.track_kind == "audio" || c.track_kind == "video")
+            || c.media_path.trim().is_empty()
+        {
+            continue;
+        }
+        let trim_dur = (c.out_point - c.in_point).abs().max(0.05);
+        args.extend([
+            "-vn".into(),
+            "-ss".into(),
+            format!("{:.4}", c.in_point.max(0.0)),
+            "-t".into(),
+            format!("{:.4}", trim_dur + 0.5),
+            "-i".into(),
+            c.media_path.clone(),
+        ]);
+        let mut chain = vec![
+            format!("atrim=duration={trim_dur}"),
+            "asetpts=PTS-STARTPTS".into(),
+        ];
+        chain.extend(audio_filters(&c.effects));
+        let ms = (c.start.max(0.0) * 1000.0).round() as i64;
+        chain.push(format!("adelay={ms}|{ms}"));
+        parts.push(format!("[{n}:a]{}[a{n}]", chain.join(",")));
+        labels.push(format!("[a{n}]"));
+        n += 1;
+    }
+    let graph = if labels.is_empty() {
+        format!("anullsrc=r=48000:cl=stereo:d={total:.3}[aout]")
+    } else {
+        // Silent bed so the track always lasts the whole video.
+        parts.push(format!("anullsrc=r=48000:cl=stereo:d={total:.3}[bed]"));
+        format!(
+            "{};[bed]{}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[aout]",
+            parts.join(";"),
+            labels.join(""),
+            labels.len() + 1
+        )
+    };
+    let fc_file = std::env::temp_dir().join(format!(
+        "novablend_afc_{}_{}.txt",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+    std::fs::write(&fc_file, &graph).map_err(|e| format!("write audio graph: {e}"))?;
+    let _g = TempFileGuard(fc_file.clone());
+    args.extend([
+        "-/filter_complex".into(),
+        fc_file.to_string_lossy().to_string(),
+        "-map".into(),
+        "[aout]".into(),
+        "-t".into(),
+        format!("{total:.4}"),
+        "-c:a".into(),
+        "aac".into(),
+        "-b:a".into(),
+        "192k".into(),
+        out.to_string(),
+    ]);
+    run_ffmpeg(app, ffmpeg, &args, out, "aac", total, true)
+}
+
+pub fn export_timeline(app: &AppHandle, req: ExportRequest) -> Result<FfmpegResult, String> {
+    EXPORT_CANCELLED.store(false, Ordering::SeqCst);
+    if req.audio_extract_only || req.video_only || req.clips.is_empty() {
+        return export_single(app, req);
+    }
+    let fps = if req.fps <= 0.0 { 30.0 } else { req.fps };
+    let total = timeline_end(&req.clips);
+    let pieces = plan_pieces(&req.clips, total, fps);
+    if pieces.len() <= 1 {
+        return export_single(app, req);
+    }
+    let res = export_in_pieces(app, &req, total, fps, &pieces);
+    clear_stage();
+    res
+}
+
+fn export_in_pieces(
+    app: &AppHandle,
+    req: &ExportRequest,
+    total: f64,
+    fps: f64,
+    pieces: &[(f64, f64)],
+) -> Result<FfmpegResult, String> {
+    let ffmpeg = resolve_ffmpeg_path(app)?;
+    let work = std::env::temp_dir().join(format!(
+        "novablend_export_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&work).map_err(|e| format!("export temp dir: {e}"))?;
+    struct DirGuard(PathBuf);
+    impl Drop for DirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _dir = DirGuard(work.clone());
+
+    let started = std::time::Instant::now();
+    const VIDEO_SHARE: f64 = 94.0;
+    let n = pieces.len();
+    let mut force_cpu = false;
+    let mut used_cpu = false;
+    let mut list = String::new();
+    for (i, &(a, b)) in pieces.iter().enumerate() {
+        if EXPORT_CANCELLED.load(Ordering::SeqCst) {
+            return Err("Export cancelled.".into());
+        }
+        // A clip belongs to the piece holding its middle (cuts are snapped to
+        // the frame grid, so edges may differ from clip edges by < 1 frame).
+        let last = i + 1 == n;
+        let sub: Vec<TimelineClip> = req
+            .clips
+            .iter()
+            .filter(|c| is_picture_clip(c))
+            .filter(|c| {
+                let mid = (c.start + clip_end(c)) * 0.5;
+                mid >= a && (mid < b || last)
+            })
+            .map(|c| {
+                let mut c = c.clone();
+                c.start = (c.start - a).max(0.0);
+                c
+            })
+            .collect();
+        let seg_path = work.join(format!("piece_{i:04}.mp4"));
+        set_stage(
+            1.0 + VIDEO_SHARE * a / total,
+            VIDEO_SHARE * (b - a) / total,
+            started,
+            format!("Part {}/{}", i + 1, n),
+        );
+        let piece_req = ExportRequest {
+            clips: sub,
+            output_path: seg_path.to_string_lossy().to_string(),
+            width: req.width,
+            height: req.height,
+            fps,
+            background_blur: req.background_blur,
+            audio_extract_only: false,
+            video_only: true,
+            duration_override: Some(b - a),
+            blur_plate_clip: None,
+            force_cpu,
+        };
+        let r = export_single(app, piece_req).map_err(|e| {
+            if EXPORT_CANCELLED.load(Ordering::SeqCst) {
+                "Export cancelled.".to_string()
+            } else {
+                format!("Export failed in part {}/{} ({a:.2}s–{b:.2}s):\n{e}", i + 1, n)
+            }
+        })?;
+        if r.message.contains("libx264") {
+            // NVENC unavailable: don't try it again for every part.
+            force_cpu = true;
+            used_cpu = true;
+        }
+        list.push_str(&format!(
+            "file '{}'\n",
+            seg_path.to_string_lossy().replace('\\', "/").replace('\'', "'\\''")
+        ));
+    }
+
+    if EXPORT_CANCELLED.load(Ordering::SeqCst) {
+        return Err("Export cancelled.".into());
+    }
+    set_stage(1.0 + VIDEO_SHARE, 3.0, started, "Audio".into());
+    let audio_path = work.join("audio.m4a");
+    let audio_out = audio_path.to_string_lossy().to_string();
+    export_audio_mix(app, &ffmpeg, &req.clips, total, &audio_out).map_err(|e| {
+        if EXPORT_CANCELLED.load(Ordering::SeqCst) {
+            "Export cancelled.".to_string()
+        } else {
+            format!("Audio mix failed:\n{}", summarize_ffmpeg_error(&e))
+        }
+    })?;
+
+    if EXPORT_CANCELLED.load(Ordering::SeqCst) {
+        return Err("Export cancelled.".into());
+    }
+    set_stage(98.0, 2.0, started, "Joining".into());
+    let list_path = work.join("pieces.txt");
+    std::fs::write(&list_path, list).map_err(|e| format!("write piece list: {e}"))?;
+    let args: Vec<String> = vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-f".into(),
+        "concat".into(),
+        "-safe".into(),
+        "0".into(),
+        "-i".into(),
+        list_path.to_string_lossy().to_string(),
+        "-i".into(),
+        audio_out,
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "1:a:0".into(),
+        "-c".into(),
+        "copy".into(),
+        "-t".into(),
+        format!("{total:.4}"),
+        "-movflags".into(),
+        "+faststart".into(),
+        req.output_path.clone(),
+    ];
+    run_ffmpeg(app, &ffmpeg, &args, &req.output_path, "join", total, true).map_err(|e| {
+        if EXPORT_CANCELLED.load(Ordering::SeqCst) {
+            "Export cancelled.".to_string()
+        } else {
+            format!("Joining parts failed:\n{}", summarize_ffmpeg_error(&e))
+        }
+    })?;
+    clear_stage();
+    emit_export_progress(app, 100.0, 0.0, "Export complete");
+    let secs = started.elapsed().as_secs_f64();
+    Ok(FfmpegResult {
+        success: true,
+        message: format!(
+            "Export completed with {} in {} parts ({:.0}s).",
+            if used_cpu { "libx264 (CPU)" } else { "h264_nvenc" },
+            n,
+            secs
+        ),
+        output_path: Some(req.output_path.clone()),
+    })
 }
 
 fn summarize_ffmpeg_error(err: &str) -> String {
@@ -1774,8 +2332,54 @@ fn summarize_ffmpeg_error(err: &str) -> String {
     format!("{head}\n…\n{tail}")
 }
 
+/// Running export's FFmpeg process (0 = none) and the user's cancel request.
+static EXPORT_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static EXPORT_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+/// Deletes a temp file when dropped (filtergraph script).
+struct TempFileGuard(PathBuf);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Stop the running export (FFmpeg process tree) and skip the CPU retry.
+pub fn cancel_export() -> bool {
+    EXPORT_CANCELLED.store(true, Ordering::SeqCst);
+    let pid = EXPORT_PID.load(Ordering::SeqCst);
+    if pid == 0 {
+        return false;
+    }
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd.status().map(|s| s.success()).unwrap_or(false)
+}
+
 fn emit_export_progress(app: &AppHandle, percent: f64, eta: f64, message: &str) {
     use tauri::Emitter;
+    // Inside a multi-part export: map this step's 0–100 % onto its share of
+    // the whole export, and estimate the time left for the whole export.
+    let staged = EXPORT_STAGE.lock().ok().and_then(|g| {
+        g.as_ref().map(|s| {
+            let p = (s.base + percent.clamp(0.0, 100.0) * s.span / 100.0).clamp(0.0, 99.5);
+            let el = s.started.elapsed().as_secs_f64();
+            let eta = if p > 2.0 { el * (100.0 - p) / p } else { 0.0 };
+            (p, eta, format!("{} · {message}", s.label))
+        })
+    });
+    let (percent, eta, message) = match staged {
+        Some((p, e, m)) => (p, e, m),
+        None => (percent, eta, message.to_string()),
+    };
+    let message = message.as_str();
     let _ = app.emit(
         "export-progress",
         ExportProgressEvent {
@@ -1827,12 +2431,27 @@ fn run_ffmpeg(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Failed to spawn ffmpeg: {e}"))?;
+    EXPORT_PID.store(child.id(), Ordering::SeqCst);
 
     let stdout = child
         .stdout
         .take()
         .ok_or_else(|| "ffmpeg stdout missing".to_string())?;
-    let mut stderr_pipe = child.stderr.take();
+    // Read stderr WHILE FFmpeg runs (keep the last lines for errors). Unread,
+    // the small Windows pipe filled up (input listing / warnings of a big
+    // project) and FFmpeg froze writing to it: export stuck at 1 %.
+    let stderr_reader = child.stderr.take().map(|s| {
+        std::thread::spawn(move || {
+            let mut tail: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+            for line in BufReader::new(s).lines().map_while(Result::ok) {
+                if tail.len() >= 300 {
+                    tail.pop_front();
+                }
+                tail.push_back(line);
+            }
+            tail.into_iter().collect::<Vec<_>>().join("\n")
+        })
+    });
     let started = Instant::now();
     let mut last_emit = Instant::now();
     let mut out_time_us: f64 = 0.0;
@@ -1885,14 +2504,17 @@ fn run_ffmpeg(
     }
 
     emit_export_progress(app, 99.5, 0.0, &format!("{encoder}: finalizing…"));
-    let status = child
-        .wait()
-        .map_err(|e| format!("ffmpeg wait failed: {e}"))?;
+    let status = child.wait();
+    EXPORT_PID.store(0, Ordering::SeqCst);
+    let status = status.map_err(|e| format!("ffmpeg wait failed: {e}"))?;
+    let err = stderr_reader
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    if EXPORT_CANCELLED.load(Ordering::SeqCst) {
+        let _ = std::fs::remove_file(output);
+        return Err("Export cancelled.".into());
+    }
     if !status.success() {
-        let mut err = String::new();
-        if let Some(ref mut s) = stderr_pipe {
-            let _ = std::io::Read::read_to_string(s, &mut err);
-        }
         return Err(if err.trim().is_empty() {
             format!("{encoder} encode failed")
         } else {

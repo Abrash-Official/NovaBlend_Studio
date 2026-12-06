@@ -135,7 +135,9 @@ void main() {
 
   c = clamp(c, 0.0, 1.0);
   float m = maskWeight(vec2(uv.x, 1.0 - uv.y));
-  outColor = vec4(mix(orig, c, m), 1.0);
+  // Keep the source transparency (PNG / WebP stickers): alpha 1.0 here
+  // turned every transparent pixel of a graded image into black.
+  outColor = vec4(mix(orig, c, m), texture(uSrc, uv).a);
 }`;
 
 const MAX_SIDE = 2560;
@@ -166,7 +168,7 @@ export class GradeRenderer {
   constructor() {
     const canvas = document.createElement("canvas");
     const gl = canvas.getContext("webgl2", {
-      alpha: false,
+      alpha: true,
       antialias: false,
       depth: false,
       stencil: false,
