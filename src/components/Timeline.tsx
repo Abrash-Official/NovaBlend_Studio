@@ -177,6 +177,11 @@ function laneTint(base: string, lane: number): string {
   return base;
 }
 
+/** Playhead time that shows a clip's LAST frame (its end is exclusive). */
+function trimOutFrameTime(start: number, duration: number) {
+  return start + Math.max(0, duration - Math.min(1 / 30, duration * 0.5));
+}
+
 export function Timeline() {
   // useShallow: ignore playhead ticks so Timeline doesn't re-render every frame
   const {
@@ -185,6 +190,7 @@ export function Timeline() {
     selectedClipId,
     selectClip,
     setPlayhead,
+    setPreviewTime,
     zoom,
     setZoom,
     moveClip,
@@ -239,6 +245,7 @@ export function Timeline() {
       selectedClipId: s.selectedClipId,
       selectClip: s.selectClip,
       setPlayhead: s.setPlayhead,
+      setPreviewTime: s.setPreviewTime,
       zoom: s.zoom,
       setZoom: s.setZoom,
       moveClip: s.moveClip,
@@ -647,7 +654,7 @@ export function Timeline() {
     return Math.max(0, Math.min(duration, x / zoom));
   }
 
-  /** Ruler scrub: a click seeks without pausing; a drag pauses until release. */
+  /** Ruler click / drag: pause and put the playhead there (Space plays again). */
   const scrubRef = useRef<{ wasPlaying: boolean; startX: number; dragging: boolean } | null>(null);
 
   function scrubPlayheadToClientX(clientX: number, pause = true) {
@@ -676,7 +683,7 @@ export function Timeline() {
       dragging: false,
     };
     setScrubbing(true);
-    scrubPlayheadToClientX(e.clientX, false);
+    scrubPlayheadToClientX(e.clientX, true);
   }
 
   useEffect(() => {
@@ -693,7 +700,7 @@ export function Timeline() {
       const sc = scrubRef.current;
       scrubRef.current = null;
       setScrubbing(false);
-      if (sc?.dragging && sc.wasPlaying) setPlaying(true);
+      void sc; // stays paused at the new spot
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -849,12 +856,14 @@ export function Timeline() {
           Math.max(0, drag.originIn + dTime * speed),
         );
         const shifted = (nextIn - drag.originIn) / speed;
+        const nextStart = Math.max(0, drag.originStart + shifted);
         updateClip(drag.id, {
           inPoint: nextIn,
           outPoint: drag.originOut,
-          start: Math.max(0, drag.originStart + shifted),
+          start: nextStart,
           duration: (drag.originOut - nextIn) / speed,
         });
+        setPreviewTime(nextStart);
         return;
       }
 
@@ -862,15 +871,18 @@ export function Timeline() {
         mediaDur,
         Math.max(drag.originIn + minLen, drag.originOut + dTime * speed),
       );
+      const nextDur = (nextOut - drag.originIn) / speed;
       updateClip(drag.id, {
         inPoint: drag.originIn,
         outPoint: nextOut,
         start: drag.originStart,
-        duration: (nextOut - drag.originIn) / speed,
+        duration: nextDur,
       });
+      setPreviewTime(trimOutFrameTime(drag.originStart, nextDur));
     };
 
     const onUp = () => {
+      setPreviewTime(null);
       setDrag(null);
       setDropTrackIndex(null);
       layerBoostRef.current = {};
@@ -883,7 +895,7 @@ export function Timeline() {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, [drag, zoom, moveClip, insertTrackRelative, pruneEmptyTracks, updateClip, setClipStarts]);
+  }, [drag, zoom, moveClip, insertTrackRelative, pruneEmptyTracks, updateClip, setClipStarts, setPreviewTime]);
 
   // Clean leftover empty layers from earlier sessions
   useEffect(() => {
@@ -969,6 +981,11 @@ export function Timeline() {
     };
     window.addEventListener("mouseup", markEarlyUp, { once: true });
     earlyUpCleanupRef.current = () => window.removeEventListener("mouseup", markEarlyUp);
+    // Trim handles: show the frame at the grabbed edge in the preview (left =
+    // first frame, right = last frame); the drag keeps it on the edge.
+    // (the playhead itself does not move — only the preview shows the edge).
+    if (mode === "trim-in") setPreviewTime(clip.start);
+    else if (mode === "trim-out") setPreviewTime(trimOutFrameTime(clip.start, clip.duration));
     setDrag({
       mode,
       id: clipId,

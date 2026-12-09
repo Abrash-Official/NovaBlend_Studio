@@ -350,6 +350,10 @@ interface EditorState {
   /** Ctrl+click multi-selection (always contains selectedClipId when used). Read it through selectedIdsOf(). */
   selectedClipIds: string[];
   playhead: number;
+  /** While dragging a trim edge: the time the PREVIEW shows (the playhead
+   *  itself stays where it is). null = show the playhead. */
+  previewTime: number | null;
+  setPreviewTime: (t: number | null) => void;
   isPlaying: boolean;
   aspect: AspectRatioId;
   projectWidth: number;
@@ -537,23 +541,42 @@ function saveMagnetPref(v: boolean) {
 /**
  * Delete clips and close the hole they leave (ripple delete, like CapCut):
  * every later clip on the SAME track slides left by the deleted length, so
- * 1 | 2 | 3 minus 2 becomes 1 | 3. Gaps that were already there are kept, and
- * other tracks don't move.
+ * 1 | 2 | 3 minus 2 becomes 1 | 3. Gaps that were already there are kept.
+ *
+ * When a VIDEO clip's hole is closed, what sits on the other tracks after it
+ * (filters / adjust layers, overlays, text, audio) slides left by the same
+ * amount, so edits made for a part stay on that part. Clips that started
+ * inside the deleted piece land where it began. Locked tracks never move.
  */
-function rippleRemove(clips: TimelineClip[], ids: Set<string>): TimelineClip[] {
+function rippleRemove(clips: TimelineClip[], ids: Set<string>, tracks: Track[] = []): TimelineClip[] {
   const removed = clips.filter((c) => ids.has(c.id));
   if (!removed.length) return clips;
-  return clips
-    .filter((c) => !ids.has(c.id))
-    .map((c) => {
-      let shift = 0;
-      for (const r of removed) {
-        if (r.trackIndex === c.trackIndex && r.start + r.duration <= c.start + 0.001) {
-          shift += r.duration;
-        }
+  const kept = clips.filter((c) => !ids.has(c.id));
+  const locked = new Set(tracks.filter((t) => t.locked).map((t) => t.index));
+  const EPS = 0.001;
+  // Video deletions that actually pull later clips of their own track left.
+  const drivers = removed.filter(
+    (r) =>
+      r.trackKind === "video" &&
+      !locked.has(r.trackIndex) &&
+      kept.some((c) => c.trackIndex === r.trackIndex && c.start >= r.start + r.duration - EPS),
+  );
+  const driverTracks = new Set(drivers.map((r) => r.trackIndex));
+  return kept.map((c) => {
+    let shift = 0;
+    for (const r of removed) {
+      if (r.trackIndex === c.trackIndex && r.start + r.duration <= c.start + EPS) {
+        shift += r.duration;
       }
-      return shift > 0 ? { ...c, start: Math.max(0, c.start - shift) } : c;
-    });
+    }
+    if (c.trackIndex !== undefined && !driverTracks.has(c.trackIndex) && !locked.has(c.trackIndex)) {
+      for (const r of drivers) {
+        if (r.trackIndex === c.trackIndex) continue;
+        if (c.start >= r.start - EPS) shift += Math.min(r.duration, Math.max(0, c.start - r.start));
+      }
+    }
+    return shift > 0 ? { ...c, start: Math.max(0, c.start - shift) } : c;
+  });
 }
 
 /**
@@ -983,6 +1006,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     return trackLockedForClip(s.tracks, s.clips, clipId);
   },
   setStatus: (s) => set({ status: s }),
+  previewTime: null,
+  setPreviewTime: (t) => set({ previewTime: t === null ? null : Math.max(0, t) }),
   setPlayhead: (t) => {
     const v = Math.max(0, t);
     setLivePlayhead(v);
@@ -1581,7 +1606,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
     const gone = new Set(ids.filter((x) => !s.isClipLocked(x)));
     set((st) => ({
-      clips: rippleRemove(st.clips, gone),
+      clips: rippleRemove(st.clips, gone, st.tracks),
       selectedClipId: null,
       selectedClipIds: [],
       status: gone.size < ids.length ? `Removed ${gone.size} clips (locked tracks kept)` : `Removed ${gone.size} clips`,
@@ -1595,7 +1620,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       return;
     }
     set((s) => ({
-      clips: rippleRemove(s.clips, new Set([id])),
+      clips: rippleRemove(s.clips, new Set([id]), s.tracks),
       selectedClipId: s.selectedClipId === id ? null : s.selectedClipId,
       status: "Clip removed",
       dirty: true,

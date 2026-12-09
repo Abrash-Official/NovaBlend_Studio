@@ -222,6 +222,10 @@ type TextDrag =
       originRotation: number;
     };
 
+/** Media time of the frame last put on screen, per element (scrub pacing). */
+const shownFrameAt = new WeakMap<HTMLVideoElement, number>();
+const unshownSince = new WeakMap<HTMLVideoElement, number>();
+
 export function PreviewPlayer() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const videoLayerRef = useRef<HTMLDivElement>(null);
@@ -285,6 +289,9 @@ export function PreviewPlayer() {
   } = useEditorStore();
 
   const tracks = useEditorStore((s) => s.tracks);
+  // Trim-edge drag shows that edge's frame without moving the playhead.
+  const previewTime = useEditorStore((s) => s.previewTime);
+  const shownT = previewTime ?? playhead;
   const aspectOrder = ["16:9", "9:16", "1:1", "4:5", "3:4", "2:3", "4:3", "21:9"] as const;
 
   const activeVideoClips = useMemo(
@@ -292,12 +299,12 @@ export function PreviewPlayer() {
       clips
         .filter((c) => {
           if (c.trackKind !== "video") return false;
-          if (playhead < c.start || playhead >= c.start + c.duration) return false;
+          if (shownT < c.start || shownT >= c.start + c.duration) return false;
           const track = tracks.find((t) => t.index === c.trackIndex);
           return !track?.hidden;
         })
         .sort((a, b) => a.trackIndex - b.trackIndex),
-    [clips, playhead, tracks],
+    [clips, shownT, tracks],
   );
 
   const activeTextClips = useMemo(
@@ -305,12 +312,12 @@ export function PreviewPlayer() {
       clips
         .filter((c) => {
           if (!isTextClip(c)) return false;
-          if (playhead < c.start || playhead >= c.start + c.duration) return false;
+          if (shownT < c.start || shownT >= c.start + c.duration) return false;
           const track = tracks.find((t) => t.index === c.trackIndex);
           return !track?.hidden;
         })
         .sort((a, b) => a.trackIndex - b.trackIndex),
-    [clips, playhead, tracks],
+    [clips, shownT, tracks],
   );
 
   const dur = contentEnd();
@@ -770,7 +777,7 @@ export function PreviewPlayer() {
       const state = useEditorStore.getState();
       const playing = state.isPlaying;
       // Prefer live clock during playback so A/V stays smooth while store is throttled
-      const ph = playing ? getLivePlayhead() : state.playhead;
+      const ph = playing ? getLivePlayhead() : (state.previewTime ?? state.playhead);
       const frame = frameRef.current;
       const W = Math.max(1, frame?.clientWidth || 1);
       const H = Math.max(1, frame?.clientHeight || 1);
@@ -962,7 +969,22 @@ export function PreviewPlayer() {
         const drift = Math.abs((video.currentTime || 0) - local);
         // Media seconds pass `rate` times faster, so allow proportionally more.
         const driftLimit = playing ? SEEK_DRIFT_PLAY * Math.max(1, rate) : SEEK_DRIFT_PAUSE;
-        if (!video.seeking && video.readyState >= 1 && drift > driftLimit) {
+        // Scrubbing (playhead / trim-edge drag): a finished seek's frame must
+        // be put on screen BEFORE the next seek starts. Seeking again right
+        // away dropped readyState below 2, so the (grade) canvas never drew
+        // and the preview only changed when the drag stopped.
+        let frameUnshown =
+          !playing && video.readyState >= 2 && shownFrameAt.get(video) !== video.currentTime;
+        if (frameUnshown) {
+          // Safety: never hold a seek more than ~120 ms (a layer that isn't
+          // drawn this frame must not freeze the preview).
+          const since = unshownSince.get(video);
+          if (since === undefined) unshownSince.set(video, now);
+          else if (now - since > 120) frameUnshown = false;
+        } else {
+          unshownSince.delete(video);
+        }
+        if (!video.seeking && video.readyState >= 1 && drift > driftLimit && !frameUnshown) {
           try {
             video.currentTime = local;
             if (playing && !isStillClip(clip)) seekHoldRef.current = { id: clip.id, since: now };
@@ -1106,6 +1128,7 @@ export function PreviewPlayer() {
             const r = gradeRenderers.get(clip.id);
             if (r) r.canvas.style.display = "none";
           }
+          if (!video.seeking && video.readyState >= 2) shownFrameAt.set(video, video.currentTime);
 
           const angles = vignetteAngles(lookId, lookFx);
           if (angles.length) {
@@ -1151,6 +1174,7 @@ export function PreviewPlayer() {
             }
           }
         } else if (canvas && video.readyState >= 2) {
+          if (!video.seeking) shownFrameAt.set(video, video.currentTime);
           video.style.display = "none";
           const gr = gradeRenderers.get(clip.id);
           if (gr) gr.canvas.style.display = "none";
