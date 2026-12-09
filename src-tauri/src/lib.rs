@@ -9,6 +9,14 @@ fn probe_media(app: AppHandle, path: String) -> Result<MediaProbe, String> {
     ffmpeg_engine::probe_media(&app, &path)
 }
 
+/// Light copy used only while scrubbing (see ffmpeg_engine::create_scrub_copy).
+#[tauri::command]
+async fn create_scrub_copy(app: AppHandle, path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || ffmpeg_engine::create_scrub_copy(&app, &path))
+        .await
+        .map_err(|e| format!("scrub copy task failed: {e}"))?
+}
+
 #[tauri::command]
 async fn create_preview_proxy(app: AppHandle, path: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -205,6 +213,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             probe_media,
             create_preview_proxy,
+            create_scrub_copy,
             start_background_proxy,
             preview_thumb_path,
             extract_film_frame,

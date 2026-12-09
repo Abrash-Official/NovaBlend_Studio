@@ -350,10 +350,15 @@ interface EditorState {
   /** Ctrl+click multi-selection (always contains selectedClipId when used). Read it through selectedIdsOf(). */
   selectedClipIds: string[];
   playhead: number;
-  /** While dragging a trim edge: the time the PREVIEW shows (the playhead
-   *  itself stays where it is). null = show the playhead. */
+  /** Time the PREVIEW shows instead of the playhead (trim-edge drag, clip
+   *  click); the playhead itself stays. Cleared when the playhead moves or
+   *  playback starts. null = show the playhead. */
   previewTime: number | null;
   setPreviewTime: (t: number | null) => void;
+  /** True while the playhead or a trim edge is being dragged (preview uses
+   *  the light scrub copies). */
+  scrubbing: boolean;
+  setScrubbing: (v: boolean) => void;
   isPlaying: boolean;
   aspect: AspectRatioId;
   projectWidth: number;
@@ -1007,13 +1012,30 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
   setStatus: (s) => set({ status: s }),
   previewTime: null,
+  scrubbing: false,
+  setScrubbing: (v) => set({ scrubbing: v }),
   setPreviewTime: (t) => set({ previewTime: t === null ? null : Math.max(0, t) }),
   setPlayhead: (t) => {
     const v = Math.max(0, t);
     setLivePlayhead(v);
-    set({ playhead: v });
+    // Moving the playhead ends a "preview only" view (clip click / trim edge).
+    set({ playhead: v, previewTime: null });
   },
-  setPlaying: (v) => set({ isPlaying: v }),
+  setPlaying: (v) => {
+    if (!v) {
+      set({ isPlaying: false });
+      return;
+    }
+    // Playing while the preview shows a clicked clip's frame: play from THAT
+    // frame (the playhead moves there first).
+    const pt = get().previewTime;
+    if (pt !== null) {
+      setLivePlayhead(pt);
+      set({ playhead: pt, previewTime: null, isPlaying: true });
+    } else {
+      set({ isPlaying: true, previewTime: null });
+    }
+  },
   setAspect: (a) => {
     const p = ASPECT_PRESETS[a];
     set({

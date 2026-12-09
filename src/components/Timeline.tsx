@@ -710,6 +710,14 @@ export function Timeline() {
     };
   }, [scrubbing, zoom, duration, setPlayhead, setPlaying]);
 
+  // Playhead or trim-edge drag → the preview switches to the light scrub
+  // copies (see lib/scrubCopy) so frames follow the pointer smoothly.
+  const scrubDrag = scrubbing || (!!drag && drag.mode !== "move");
+  useEffect(() => {
+    useEditorStore.getState().setScrubbing(scrubDrag);
+  }, [scrubDrag]);
+  useEffect(() => () => useEditorStore.getState().setScrubbing(false), []);
+
   useEffect(() => {
     if (!drag) return;
     earlyUpCleanupRef.current?.();
@@ -1535,6 +1543,22 @@ export function Timeline() {
                             return;
                           }
                           selectClip(clip.id);
+                          // A plain click on a video / image / audio / text clip
+                          // shows its first frame (not filters / adjust layers,
+                          // and not the trim edges).
+                          // The playhead stays where it is (preview only).
+                          if (
+                            clip.trackKind !== "fx" &&
+                            !(e.target as HTMLElement).closest(".clip-trim")
+                          ) {
+                            const wasPlaying = useEditorStore.getState().isPlaying;
+                            setPlaying(false);
+                            const show = () => setPreviewTime(clip.start);
+                            // Pausing writes the live playhead back (which
+                            // clears the preview time) — set it after that.
+                            if (wasPlaying) requestAnimationFrame(() => requestAnimationFrame(show));
+                            else show();
+                          }
                         }}
                         onContextMenu={(e) => {
                           if (track.locked) {

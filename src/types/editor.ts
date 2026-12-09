@@ -155,6 +155,8 @@ export interface MediaItem {
   path: string;
   /** Browser-playable path (H.264 proxy for HEVC, etc.) */
   previewPath: string;
+  /** Small keyframe-dense copy used only while scrubbing (see lib/scrubCopy). */
+  scrubPath?: string;
   /** Optional poster image for Media Bin */
   thumbPath?: string;
   /** Still image used for freeze / extendable holds */

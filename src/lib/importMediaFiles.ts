@@ -8,6 +8,7 @@ import {
 import { nativeDecodeCheck, webviewSupportsHevc } from "./mediaUrl";
 import { useEditorStore } from "../store/editorStore";
 import { ensurePreviewCopies, ensurePreviewCopy } from "./previewCopy";
+import { ensureScrubCopies, ensureScrubCopy } from "./scrubCopy";
 
 function uid() {
   return `media_${Math.random().toString(36).slice(2, 10)}`;
@@ -175,6 +176,7 @@ export async function importMediaFiles(paths: string[]) {
         setStatus(`Ready: ${name}`);
         // 4K AV1 / VP9 without a hardware decoder: lighter copy for the preview.
         ensurePreviewCopy(id);
+        ensureScrubCopy(id);
         continue;
       }
 
@@ -250,6 +252,7 @@ export async function importMediaFiles(paths: string[]) {
  */
 export async function repairStaleProxies() {
   ensurePreviewCopies();
+  ensureScrubCopies();
   const candidates = useEditorStore
     .getState()
     .media.filter(

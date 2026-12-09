@@ -3118,6 +3118,86 @@ pub fn start_background_proxy(app: &AppHandle, path: &str) -> Result<String, Str
     }
 }
 
+/// Small, keyframe-dense copy used ONLY while the user drags the playhead or
+/// a trim edge. Seeking the original (e.g. 2.8K HEVC, keyframe every few
+/// seconds) decodes many big frames per jump (~120–260 ms → ~6 fps scrub).
+/// Here every 12th frame is a keyframe and frames are ~432p, so a jump is a
+/// few ms of decoding. Built once at low priority, cached in the proxies dir.
+pub fn create_scrub_copy(app: &AppHandle, path: &str) -> Result<String, String> {
+    let token = proxy_token(path);
+    let dir = proxies_dir()?;
+    let out = dir.join(format!("{token}_scrub.mp4"));
+    let out_str = out.to_string_lossy().to_string();
+    if out.exists() && out.metadata().map(|m| m.len() > 16_000).unwrap_or(false) {
+        return Ok(out_str);
+    }
+    let probe = probe_media(app, path)?;
+    if !probe.has_video {
+        return Err("no video stream".into());
+    }
+    let ffmpeg = resolve_ffmpeg_path(app)?;
+    let tmp = out.with_extension("part.mp4");
+    let threads = std::thread::available_parallelism()
+        .map(|n| (n.get() / 3).max(2))
+        .unwrap_or(2)
+        .to_string();
+    let args: Vec<String> = vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-v".into(),
+        "error".into(),
+        // Software decode measured fastest here (hwaccel auto: 2–3x slower;
+        // QSV scaling fails). Below-normal priority keeps the UI responsive.
+        "-noautorotate".into(),
+        "-i".into(),
+        path.to_string(),
+        "-an".into(),
+        "-sn".into(),
+        "-vf".into(),
+        orientation_vf(probe.rotation, 432),
+        "-fpsmax".into(),
+        "30".into(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "faster".into(),
+        "-tune".into(),
+        "fastdecode".into(),
+        "-crf".into(),
+        "31".into(),
+        "-g".into(),
+        "12".into(),
+        "-bf".into(),
+        "0".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-metadata:s:v:0".into(),
+        "rotate=0".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        "-threads".into(),
+        threads,
+        tmp.to_string_lossy().to_string(),
+    ];
+    let mut cmd = Command::new(&ffmpeg);
+    cmd.args(&args).stdout(Stdio::null()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    }
+    let output = cmd.output().map_err(|e| format!("scrub copy: {e}"))?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("scrub copy failed: {}", err.lines().last().unwrap_or("")));
+    }
+    std::fs::rename(&tmp, &out).map_err(|e| format!("scrub copy rename: {e}"))?;
+    Ok(out_str)
+}
+
 pub fn preview_thumb_path(preview_path: &str) -> Option<String> {
     let name = Path::new(preview_path).file_stem()?.to_string_lossy();
     let token = name

@@ -262,6 +262,11 @@ export async function extractMediaAudio(args: {
   });
 }
 
+/** Light copy of a heavy video, used only while scrubbing. */
+export async function createScrubCopy(path: string) {
+  return invoke<string>("create_scrub_copy", { path });
+}
+
 export async function createPreviewProxy(path: string) {
   return invoke<string>("create_preview_proxy", { path });
 }

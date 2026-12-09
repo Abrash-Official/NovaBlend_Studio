@@ -720,7 +720,8 @@ export function PreviewPlayer() {
           }
           bump();
           const st = useEditorStore.getState();
-          const clip = st.clips.find((c) => c.id === clipId);
+          const realId = clipId.replace(/__scrub$/, "");
+          const clip = st.clips.find((c) => c.id === realId);
           const media = clip
             ? st.media.find((m) => m.id === clip.mediaId)
             : undefined;
@@ -758,7 +759,7 @@ export function PreviewPlayer() {
           );
         };
         video.src = url;
-        registerPreviewVideo(clipId, video);
+        if (!clipId.endsWith("__scrub")) registerPreviewVideo(clipId, video);
         srcPathRef.set(clipId, srcPath);
         videoRefs.current.set(clipId, video);
         videoLayerRef.current?.appendChild(video);
@@ -818,8 +819,7 @@ export function PreviewPlayer() {
         : -1;
 
       for (const [id, video] of videoRefs.current) {
-        const isBlur = id.endsWith("__blur");
-        const mainId = isBlur ? id.slice(0, -6) : id;
+        const mainId = id.replace(/__(blur|scrub)$/, "");
         if (!activeIds.has(mainId)) {
           if (!video.paused) video.pause();
           video.style.display = "none";
@@ -864,17 +864,57 @@ export function PreviewPlayer() {
           src = original;
         }
 
-        const video = await ensureVideo(clip.id, src);
+        // Scrubbing (playhead / trim-edge drag): show the light scrub copy,
+        // which seeks in a few ms instead of 120–260 ms. After the drag it
+        // stays on screen until the original has decoded the same frame, so
+        // the hand-back never flashes.
+        const scrubKey = `${clip.id}__scrub`;
+        const scrubSrc = mediaItem?.scrubPath;
+        let useScrub = false;
+        if (scrubSrc && !playing && !isStillClip(clip)) {
+          if (state.scrubbing) {
+            useScrub = true;
+          } else {
+            const sv = videoRefs.current.get(scrubKey);
+            const mv = videoRefs.current.get(clip.id);
+            const mainReady =
+              !!mv &&
+              !mv.seeking &&
+              mv.readyState >= 2 &&
+              Math.abs((mv.currentTime || 0) - mediaT) < 0.06;
+            if (sv && sv.readyState >= 2 && !mainReady) {
+              useScrub = true;
+              if (mv && !mv.seeking && mv.readyState >= 1 && Math.abs((mv.currentTime || 0) - mediaT) >= 0.06) {
+                try {
+                  mv.currentTime = mediaT;
+                } catch {
+                  /* ignore */
+                }
+              }
+            }
+          }
+        }
+        const key = useScrub ? scrubKey : clip.id;
+        const video = await ensureVideo(key, useScrub ? scrubSrc! : src);
         if (cancelled) return;
-        lastUsedAt.set(clip.id, now);
+        lastUsedAt.set(key, now);
+        {
+          const other = videoRefs.current.get(useScrub ? clip.id : scrubKey);
+          if (other && other !== video) {
+            other.style.display = "none";
+            if (!other.paused) other.pause();
+            other.muted = true;
+            lastUsedAt.set(useScrub ? clip.id : scrubKey, now);
+          }
+        }
         if (video.error || (video.readyState < 2 && !video.seeking)) {
-          const since = notReadySince.get(clip.id) ?? now;
-          notReadySince.set(clip.id, since);
+          const since = notReadySince.get(key) ?? now;
+          notReadySince.set(key, since);
           if (video.error || now - since > 4000) {
-            if (tryRebuild(clip.id, now)) continue;
+            if (tryRebuild(key, now)) continue;
           }
         } else {
-          notReadySince.delete(clip.id);
+          notReadySince.delete(key);
           if (rebuilds.has(clip.id) && now - (rebuilds.get(clip.id)?.at ?? 0) > 60000) rebuilds.delete(clip.id);
         }
 
@@ -932,7 +972,7 @@ export function PreviewPlayer() {
               : null;
 
         const needsCanvas = !!(fx.removeBg || lookFx.removeBg);
-        const baseRot = baseRotRef.get(clip.id) || 0;
+        const baseRot = baseRotRef.get(useScrub ? scrubKey : clip.id) || 0;
         const totalRot = baseRot + userRot;
 
         let audioGain = Math.max(0, Math.min(VOLUME_MAX, fx.volume ?? 1));
@@ -1128,7 +1168,18 @@ export function PreviewPlayer() {
             const r = gradeRenderers.get(clip.id);
             if (r) r.canvas.style.display = "none";
           }
-          if (!video.seeking && video.readyState >= 2) shownFrameAt.set(video, video.currentTime);
+          if (!video.seeking && video.readyState >= 2) {
+            shownFrameAt.set(video, video.currentTime);
+            // Paused + target moved on: start the next seek now (this frame
+            // is drawn) instead of one loop later — ~16–30 ms less per step.
+            if (!playing && Math.abs(video.currentTime - local) > SEEK_DRIFT_PAUSE) {
+              try {
+                video.currentTime = local;
+              } catch {
+                /* ignore */
+              }
+            }
+          }
 
           const angles = vignetteAngles(lookId, lookFx);
           if (angles.length) {
@@ -1289,7 +1340,10 @@ export function PreviewPlayer() {
       // make new players fail -> black preview).
       {
         const idle = [...videoRefs.current.keys()]
-          .filter((id) => !activeIds.has(id) && !prerollIds.has(id))
+          .filter((id) => {
+            const main = id.replace(/__scrub$/, "");
+            return !activeIds.has(main) && !prerollIds.has(main);
+          })
           .map((id) => ({ id, t: lastUsedAt.get(id) ?? 0 }))
           .sort((a, b) => a.t - b.t);
         for (let i = 0; i < idle.length; i++) {
